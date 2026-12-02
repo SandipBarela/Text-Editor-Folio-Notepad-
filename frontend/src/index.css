@@ -1,0 +1,64 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+    color: #1F2328;
+    background-color: #FAF9F6;
+  }
+
+  /* Native modal scroll containment per Modern Web Guidance */
+  dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog::backdrop {
+    background-color: rgba(31, 35, 40, 0.36);
+    backdrop-filter: blur(3px);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+}
+
+/* Defer validation errors until after user interaction (:user-invalid) */
+.editorial-input {
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+}
+
+.editorial-input:is(:user-invalid) {
+  border-color: #B93822;
+  background-color: #FDF3F1;
+}
+
+.editorial-input:is(:user-invalid) + .field-error {
+  display: block;
+}
+
+.field-error {
+  display: none;
+}
+
+.editorial-input:is(:user-valid):not(:placeholder-shown) {
+  border-color: #2E7D5B;
+}
+
+/* Subtle warm scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #D8D3C8;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #BEB7A8;
+}
