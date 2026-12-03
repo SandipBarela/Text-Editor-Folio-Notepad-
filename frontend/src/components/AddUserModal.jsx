@@ -82,7 +82,7 @@ export default function AddUserModal({ open, onClose, currentUser, onUserSwitche
         body: JSON.stringify({
           name: form.name.trim(),
           email: form.email.trim(),
-          phone: form.phone.trim(),
+          phone_number: form.phone.trim(),
           password: form.password,
         }),
       });

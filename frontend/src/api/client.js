@@ -43,7 +43,10 @@ export async function apiRequest(path, options = {}) {
   }
 
   if (!response.ok) {
-    const message = data?.detail || `Request failed (${response.status})`;
+    const rawDetail = data?.detail;
+    const message = Array.isArray(rawDetail)
+      ? rawDetail.map((d) => d?.msg || JSON.stringify(d)).join(', ')
+      : rawDetail || `Request failed (${response.status})`;
     const err = new Error(message);
     err.status = response.status;
     throw err;

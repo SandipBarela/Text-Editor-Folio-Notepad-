@@ -35,8 +35,8 @@ export default function LoginRegister({ onAuthenticated }) {
   const [showPw, setShowPw] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [loginForm, setLoginForm] = useState({ identifier: '', password: '' });
-  const [regForm, setRegForm] = useState({ name: '', email: '', phone: '', password: '' });
+  const [loginForm, setLoginForm] = useState({ email: '', password: '' });
+  const [regForm, setRegForm] = useState({ name: '', email: '', phone_number: '', password: '' });
 
   const baseId = useId();
   const strength = getPasswordStrength(regForm.password);
@@ -57,7 +57,7 @@ export default function LoginRegister({ onAuthenticated }) {
 
   const handleLoginSubmit = (e) => {
     e.preventDefault();
-    runAuth('/api/auth/login', { identifier: loginForm.identifier.trim(), password: loginForm.password });
+    runAuth('/api/auth/login', { email: loginForm.email.trim(), password: loginForm.password, remember_me: remember });
   };
 
   const handleRegisterSubmit = (e) => {
@@ -65,7 +65,7 @@ export default function LoginRegister({ onAuthenticated }) {
     runAuth('/api/auth/register', {
       name: regForm.name.trim(),
       email: regForm.email.trim(),
-      phone: regForm.phone.trim(),
+      phone_number: regForm.phone_number.trim(),
       password: regForm.password,
     });
   };
@@ -124,17 +124,17 @@ export default function LoginRegister({ onAuthenticated }) {
           <form onSubmit={handleLoginSubmit} className="space-y-4">
             <AuthField
               id={`${baseId}-ident`}
-              name="identifier"
-              type="text"
-              label="Email or Phone"
+              name="email"
+              type="email"
+              label="Email"
               icon={Mail}
               required
-              autoComplete="username"
+              autoComplete="email"
               spellCheck={false}
-              placeholder="you@example.com or phone"
-              value={loginForm.identifier}
-              onChange={(e) => setLoginForm((p) => ({ ...p, identifier: e.target.value }))}
-              errorText="Please enter your email or phone number."
+              placeholder="you@example.com"
+              value={loginForm.email}
+              onChange={(e) => setLoginForm((p) => ({ ...p, email: e.target.value }))}
+              errorText="Please enter a valid email address."
             />
             <AuthField
               id={`${baseId}-lpw`}
@@ -199,7 +199,7 @@ export default function LoginRegister({ onAuthenticated }) {
             />
             <AuthField
               id={`${baseId}-phone`}
-              name="phone"
+              name="phone_number"
               type="tel"
               label="Phone Number"
               icon={Phone}
@@ -207,8 +207,8 @@ export default function LoginRegister({ onAuthenticated }) {
               inputMode="tel"
               autoComplete="tel"
               placeholder="+91 98765 43210"
-              value={regForm.phone}
-              onChange={(e) => setRegForm((p) => ({ ...p, phone: e.target.value }))}
+              value={regForm.phone_number}
+              onChange={(e) => setRegForm((p) => ({ ...p, phone_number: e.target.value }))}
               errorText="Enter your phone number."
             />
             <div>
