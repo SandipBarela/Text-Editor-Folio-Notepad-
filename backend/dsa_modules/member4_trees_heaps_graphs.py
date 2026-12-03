@@ -1,8 +1,4 @@
-"""
-Member 4 Module: Trees, BST (Recursive & Iterative), Heaps (Min, Max, Leftist,
-Binomial, Fibonacci), and Knowledge Graph Algorithms (BFS, DFS, MST, Dijkstra)
-covering Units 4, 5, and 6 without built-in heapq, collections, or list.sort().
-"""
+"""Member 4: Trees, BST, Min/Max/Leftist/Binomial/Fibonacci Heaps & Graphs (Units 4-6)."""
 
 from __future__ import annotations
 
@@ -11,10 +7,8 @@ from typing import Any, Optional
 
 
 class TreeNode:
-    """General N-ary tree node for workspace folders and Markdown headings."""
     def __init__(self, node_id: str, label: str, kind: str = "folder", meta: Optional[dict[str, Any]] = None) -> None:
-        self.node_id, self.label, self.kind = node_id, label, kind
-        self.meta: dict[str, Any] = meta or {}
+        self.node_id, self.label, self.kind, self.meta = node_id, label, kind, meta or {}
         self.children: list[TreeNode] = []
 
     def to_dict(self) -> dict[str, Any]:
@@ -29,12 +23,10 @@ class DocumentTree:
         root = TreeNode("ws-root", workspace_name, kind="workspace")
         folder_map = {f["id"]: TreeNode(f["id"], f["name"], kind="folder") for f in folders}
         for f in folders:
-            pid = f.get("parent_id")
-            (folder_map[pid] if pid and pid in folder_map else root).children.append(folder_map[f["id"]])
+            (folder_map[f["parent_id"]] if f.get("parent_id") in folder_map else root).children.append(folder_map[f["id"]])
         for d in documents:
             doc_node = TreeNode(d["id"], d["title"], kind="document", meta={"word_count": d.get("word_count", 0), "access_count": d.get("access_count", 1)})
-            fid = d.get("folder_id")
-            (folder_map[fid] if fid and fid in folder_map else root).children.append(doc_node)
+            (folder_map[d["folder_id"]] if d.get("folder_id") in folder_map else root).children.append(doc_node)
         return root.to_dict()
 
     @staticmethod
@@ -58,7 +50,6 @@ class DocumentTree:
 
 
 class BSTNode:
-    """Binary Search Tree node indexed by numeric key (word count or metric)."""
     def __init__(self, key: int, doc_id: str, title: str) -> None:
         self.key, self.doc_id, self.title = key, doc_id, title
         self.left: Optional[BSTNode] = None
@@ -66,7 +57,7 @@ class BSTNode:
 
 
 class DocumentBST:
-    """Binary Search Tree with insert, search, 3-case delete, and recursive/iterative traversals."""
+    """Binary Search Tree with insert, search, 3-case delete & traversals."""
 
     def __init__(self) -> None:
         self.root: Optional[BSTNode] = None
@@ -145,16 +136,15 @@ class DocumentBST:
             iter_in.append({"key": curr.key, "title": curr.title})
             curr = curr.right
 
-        iter_pre, p_stack = [], ([self.root] if self.root else [])
+        iter_pre, p_stack = [], [self.root] if self.root else []
         while p_stack:
             n = p_stack.pop()
             iter_pre.append({"key": n.key, "title": n.title})
-            if n.right:
-                p_stack.append(n.right)
-            if n.left:
-                p_stack.append(n.left)
+            for child in (n.right, n.left):
+                if child:
+                    p_stack.append(child)
 
-        iter_post, s1, s2 = [], ([self.root] if self.root else []), []
+        s1, s2 = ([self.root] if self.root else []), []
         while s1:
             n = s1.pop()
             s2.append(n)
@@ -171,7 +161,6 @@ class DocumentBST:
             for child in (n.left, n.right):
                 if child:
                     q.append(child)
-
         return {"recursive": {"inorder": rec_in, "preorder": rec_pre, "postorder": rec_post}, "iterative": {"inorder": iter_in, "preorder": iter_pre, "postorder": iter_post, "level_order": level}}
 
     def svg_snapshot(self) -> dict[str, Any]:
@@ -192,8 +181,6 @@ class DocumentBST:
 
 
 class _BinaryHeap:
-    """Shared explicit binary heap base supporting Min-Heap and Max-Heap."""
-
     def __init__(self, is_max: bool = False) -> None:
         self._heap: list[tuple[float, Any]] = []
         self._is_max = is_max
@@ -209,19 +196,17 @@ class _BinaryHeap:
         idx = len(self._heap) - 1
         while idx > 0:
             parent = (idx - 1) // 2
-            if self._better(self._heap[idx][0], self._heap[parent][0]):
-                self._heap[idx], self._heap[parent] = self._heap[parent], self._heap[idx]
-                idx = parent
-            else:
+            if not self._better(self._heap[idx][0], self._heap[parent][0]):
                 break
+            self._heap[idx], self._heap[parent] = self._heap[parent], self._heap[idx]
+            idx = parent
 
     def pop(self) -> tuple[float, Any]:
         if not self._heap:
             raise IndexError("Pop from empty BinaryHeap")
         top, last = self._heap[0], self._heap.pop()
         if self._heap:
-            self._heap[0] = last
-            idx, n = 0, len(self._heap)
+            self._heap[0], idx, n = last, 0, len(self._heap)
             while True:
                 best, left, right = idx, 2 * idx + 1, 2 * idx + 2
                 if left < n and self._better(self._heap[left][0], self._heap[best][0]):
@@ -239,8 +224,6 @@ class _BinaryHeap:
 
 
 class MinHeap(_BinaryHeap):
-    """Explicit binary Min-Heap with O(N log N) Heapsort."""
-
     def __init__(self) -> None:
         super().__init__(is_max=False)
 
@@ -253,8 +236,6 @@ class MinHeap(_BinaryHeap):
 
 
 class MaxHeap(_BinaryHeap):
-    """Explicit binary Max-Heap tracking Most Frequently Accessed Documents."""
-
     def __init__(self) -> None:
         super().__init__(is_max=True)
 
@@ -265,7 +246,6 @@ class MaxHeap(_BinaryHeap):
 
 
 class LeftistNode:
-    """Node for a mergeable Min-Leftist Heap preserving Null Path Length (NPL)."""
     def __init__(self, key: float, label: str) -> None:
         self.key, self.label, self.npl = key, label, 0
         self.left: Optional[LeftistNode] = None
@@ -273,8 +253,6 @@ class LeftistNode:
 
 
 class LeftistHeap:
-    """Mergeable Min-Leftist Heap supporting O(log N) meld, insert, and pop_min."""
-
     def __init__(self) -> None:
         self.root: Optional[LeftistNode] = None
 
@@ -285,9 +263,7 @@ class LeftistHeap:
         if h1.key > h2.key:
             h1, h2 = h2, h1
         h1.right = cls.merge_nodes(h1.right, h2)
-        left_npl = h1.left.npl if h1.left else -1
-        right_npl = h1.right.npl if h1.right else -1
-        if left_npl < right_npl:
+        if (h1.left.npl if h1.left else -1) < (h1.right.npl if h1.right else -1):
             h1.left, h1.right = h1.right, h1.left
         h1.npl = (h1.right.npl if h1.right else -1) + 1
         return h1
@@ -304,12 +280,14 @@ class LeftistHeap:
 
     def snapshot(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
+
         def _walk(n: Optional[LeftistNode], depth: int) -> None:
             if n is None or len(out) >= 24:
                 return
             out.append({"key": n.key, "label": n.label, "npl": n.npl, "depth": depth})
             _walk(n.left, depth + 1)
             _walk(n.right, depth + 1)
+
         _walk(self.root, 0)
         return out
 
@@ -323,25 +301,20 @@ class _BinomialNode:
 
 
 class BinomialHeap:
-    """Min-Binomial Heap supporting O(log N) union of binomial trees B_k."""
-
     def __init__(self) -> None:
         self.head: Optional[_BinomialNode] = None
 
     @staticmethod
     def _link(b1: _BinomialNode, b2: _BinomialNode) -> None:
-        b1.parent, b1.sibling, b2.child = b2, b2.child, b1
-        b2.degree += 1
+        b1.parent, b1.sibling, b2.child, b2.degree = b2, b2.child, b1, b2.degree + 1
 
     @staticmethod
     def _merge_roots(h1: Optional[_BinomialNode], h2: Optional[_BinomialNode]) -> Optional[_BinomialNode]:
-        dummy = _BinomialNode(0, "")
-        tail = dummy
+        dummy = tail = _BinomialNode(0, "")
         while h1 is not None and h2 is not None:
             take_h1 = h1.degree <= h2.degree
             tail.sibling = h1 if take_h1 else h2
-            h1, h2 = (h1.sibling if take_h1 else h1), (h2 if take_h1 else h2.sibling)
-            tail = tail.sibling
+            h1, h2, tail = (h1.sibling if take_h1 else h1), (h2 if take_h1 else h2.sibling), tail.sibling
         tail.sibling = h1 if h1 is not None else h2
         return dummy.sibling
 
@@ -384,20 +357,18 @@ class _FibNode:
         self.parent = self.child = None
         self.left = self.right = self
 
-class FibonacciHeap:
-    """Min-Fibonacci Heap with O(1) amortized insert and decrease_key."""
 
+class FibonacciHeap:
     def __init__(self) -> None:
         self.min_node: Optional[_FibNode] = None
-        self.n: int = 0
+        self.n = 0
 
     def _add_root(self, node: _FibNode) -> None:
         if self.min_node is None:
-            node.left = node.right = node
-            self.min_node = node
+            node.left = node.right = self.min_node = node
             return
         node.right, node.left = self.min_node.right, self.min_node
-        self.min_node.right.left, self.min_node.right = node, node
+        self.min_node.right.left = self.min_node.right = node
         if node.key < self.min_node.key:
             self.min_node = node
 
@@ -424,8 +395,7 @@ class FibonacciHeap:
             x.left.right, x.right.left = x.right, x.left
             if y.child is x:
                 y.child = x.right
-        y.degree -= 1
-        x.parent, x.mark = None, False
+        y.degree, x.parent, x.mark = y.degree - 1, None, False
         self._add_root(x)
 
     def _cascading_cut(self, y: _FibNode) -> None:
@@ -450,10 +420,7 @@ class FibonacciHeap:
 
 
 class DocumentGraph:
-    """
-    Document Knowledge Graph supporting Adjacency List & Matrix, BFS,
-    DFS + Cycle Detection, Prim's MST, Kruskal's MST, and Dijkstra's Shortest Path.
-    """
+    """Document Knowledge Graph: BFS, DFS+Cycles, Prim, Kruskal & Dijkstra."""
 
     def __init__(self) -> None:
         self.nodes: list[dict[str, Any]] = []
@@ -465,13 +432,21 @@ class DocumentGraph:
         self.nodes = [{"id": d["id"], "title": d["title"], "word_count": d.get("word_count", 0)} for d in documents]
         n = len(self.nodes)
         self.id_to_idx = {d["id"]: i for i, d in enumerate(self.nodes)}
-        self.adj_list = [[] for _ in range(n)]
-        self.adj_matrix = [[0.0] * n for _ in range(n)]
+        self.adj_list, self.adj_matrix = [[] for _ in range(n)], [[0.0] * n for _ in range(n)]
         for link in links:
             u, v, w = self.id_to_idx.get(link["source_doc_id"]), self.id_to_idx.get(link["target_doc_id"]), float(link.get("weight", 1.0))
             if u is not None and v is not None and u != v:
                 self.adj_list[u].append((v, w))
                 self.adj_matrix[u][v] = w
+
+    def _trace_path(self, parent: list[int], target_id: Optional[str]) -> list[str]:
+        if not target_id or target_id not in self.id_to_idx:
+            return []
+        curr, path = self.id_to_idx[target_id], []
+        while curr != -1:
+            path.insert(0, self.nodes[curr]["id"])
+            curr = parent[curr]
+        return path
 
     def bfs(self, start_id: str, target_id: Optional[str] = None) -> dict[str, Any]:
         if start_id not in self.id_to_idx:
@@ -480,24 +455,17 @@ class DocumentGraph:
         visited, parent, queue, head, order = [False] * n, [-1] * n, [s], 0, []
         visited[s] = True
         while head < len(queue):
-            u = queue[head]
-            head += 1
+            u, head = queue[head], head + 1
             order.append(self.nodes[u]["id"])
             for v, _ in self.adj_list[u]:
                 if not visited[v]:
                     visited[v], parent[v] = True, u
                     queue.append(v)
-        path: list[str] = []
-        if target_id and target_id in self.id_to_idx and visited[self.id_to_idx[target_id]]:
-            curr = self.id_to_idx[target_id]
-            while curr != -1:
-                path.insert(0, self.nodes[curr]["id"])
-                curr = parent[curr]
+        path = self._trace_path(parent, target_id) if (target_id and target_id in self.id_to_idx and visited[self.id_to_idx[target_id]]) else []
         return {"order": order, "path": path, "hops": max(0, len(path) - 1) if path else -1}
 
     def dfs_and_cycles(self) -> dict[str, Any]:
-        n = len(self.nodes)
-        state, order, cycles, stack_path, components = [0] * n, [], [], [], 0
+        n, state, order, cycles, stack_path, components = len(self.nodes), [0] * len(self.nodes), [], [], [], 0
 
         def _visit(u: int) -> None:
             state[u] = 1
@@ -515,7 +483,7 @@ class DocumentGraph:
             if state[i] == 0:
                 components += 1
                 _visit(i)
-        return {"order": order, "components": components, "has_cycle": len(cycles) > 0, "cycles": cycles[:6]}
+        return {"order": order, "components": components, "has_cycle": bool(cycles), "cycles": cycles[:6]}
 
     def _edge(self, u: int, v: int, w: float) -> dict[str, Any]:
         return {"source": self.nodes[u]["id"], "target": self.nodes[v]["id"], "weight": w}
@@ -546,7 +514,7 @@ class DocumentGraph:
 
     def kruskals_mst(self) -> dict[str, Any]:
         n = len(self.nodes)
-        sorted_edges = MinHeap.heapsort([(w, (u, v)) for u in range(n) for v, w in self.adj_list[u]])
+        edges = MinHeap.heapsort([(w, (u, v)) for u in range(n) for v, w in self.adj_list[u]])
         parent, rank, mst_edges, total = list(range(n)), [0] * n, [], 0.0
 
         def _find(x: int) -> int:
@@ -555,14 +523,13 @@ class DocumentGraph:
                 x = parent[x]
             return x
 
-        for w, (u, v) in sorted_edges:
+        for w, (u, v) in edges:
             ru, rv = _find(u), _find(v)
             if ru != rv:
                 if rank[ru] < rank[rv]:
                     ru, rv = rv, ru
                 parent[rv] = ru
-                if rank[ru] == rank[rv]:
-                    rank[ru] += 1
+                rank[ru] += 1 if rank[ru] == rank[rv] else 0
                 mst_edges.append(self._edge(u, v, w))
                 total += w
         return {"algorithm": "Kruskal's MST", "edges": mst_edges, "total_weight": round(total, 3)}
@@ -571,8 +538,7 @@ class DocumentGraph:
         n = len(self.nodes)
         if start_id not in self.id_to_idx:
             return {"source": start_id, "target": target_id, "cost": None, "path": [], "distances": {}}
-        s = self.id_to_idx[start_id]
-        dist, prev, heap = [float("inf")] * n, [-1] * n, MinHeap()
+        s, dist, prev, heap = self.id_to_idx[start_id], [float("inf")] * n, [-1] * n, MinHeap()
         dist[s] = 0.0
         heap.push(0.0, s)
         while len(heap) > 0:
@@ -583,14 +549,13 @@ class DocumentGraph:
                 if dist[u] + w < dist[v]:
                     dist[v], prev[v] = dist[u] + w, u
                     heap.push(dist[v], v)
-        path, target_cost = [], None
-        if target_id and target_id in self.id_to_idx and dist[self.id_to_idx[target_id]] < float("inf"):
-            curr = self.id_to_idx[target_id]
-            target_cost = round(dist[curr], 3)
-            while curr != -1:
-                path.insert(0, self.nodes[curr]["id"])
-                curr = prev[curr]
-        return {"source": start_id, "target": target_id, "cost": target_cost, "path": path, "distances": {self.nodes[i]["id"]: (round(dist[i], 3) if dist[i] < float("inf") else None) for i in range(n)}}
+        has_target = bool(target_id and target_id in self.id_to_idx and dist[self.id_to_idx[target_id]] < float("inf"))
+        return {
+            "source": start_id, "target": target_id,
+            "cost": round(dist[self.id_to_idx[target_id]], 3) if has_target else None,
+            "path": self._trace_path(prev, target_id) if has_target else [],
+            "distances": {self.nodes[i]["id"]: (round(dist[i], 3) if dist[i] < float("inf") else None) for i in range(n)},
+        }
 
     def snapshot(self) -> dict[str, Any]:
         n = len(self.nodes)

@@ -14,17 +14,34 @@ import {
 import { API_BASE, apiRequest, uploadImageFile } from '../api/client';
 import { runClientOcr } from '../utils/ocrEngine';
 
+function SourceButton({ icon: Icon, title, subtitle, ...props }) {
+  return (
+    <button
+      type="button"
+      {...props}
+      className="flex items-center gap-2.5 p-3 rounded-xl bg-white hover:bg-[#F3F1EC] border border-[#E5E2DC] text-left transition-colors disabled:opacity-60"
+    >
+      <span className="w-8 h-8 rounded-lg bg-[#C85A32]/10 text-[#C85A32] flex items-center justify-center shrink-0">
+        <Icon className="w-4 h-4" />
+      </span>
+      <div>
+        <div className="text-xs font-semibold text-[#1F2328]">{title}</div>
+        <div className="text-[11px] text-[#656D76]">{subtitle}</div>
+      </div>
+    </button>
+  );
+}
+
 export default function OcrSnapModal({ open, onClose, activeDocId, onInsertText }) {
   const dialogRef = useRef(null);
   const fileInputRef = useRef(null);
-  const titleId = useId();
   const isCapturingRef = useRef(false);
+  const titleId = useId();
 
   const [imageBlob, setImageBlob] = useState(null);
   const [imageName, setImageName] = useState('snap.png');
   const [previewUrl, setPreviewUrl] = useState('');
   const [isDragging, setIsDragging] = useState(false);
-
   const [statusText, setStatusText] = useState('');
   const [progress, setProgress] = useState(0);
   const [rawText, setRawText] = useState('');
@@ -35,7 +52,6 @@ export default function OcrSnapModal({ open, onClose, activeDocId, onInsertText 
   const [copied, setCopied] = useState(false);
   const [savingImage, setSavingImage] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
-
   const [savedImages, setSavedImages] = useState([]);
   const [deletingId, setDeletingId] = useState('');
 
@@ -63,15 +79,15 @@ export default function OcrSnapModal({ open, onClose, activeDocId, onInsertText 
     const dialog = dialogRef.current;
     if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return undefined;
     let pressedOutside = false;
-    const outside = (e) => {
+    const isOutside = (e) => {
       const r = dialog.getBoundingClientRect();
       return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
     };
     const onDown = (e) => {
-      pressedOutside = outside(e);
+      pressedOutside = isOutside(e);
     };
     const onUp = (e) => {
-      if (pressedOutside && outside(e) && !isCapturingRef.current) onClose();
+      if (pressedOutside && isOutside(e) && !isCapturingRef.current) onClose();
     };
     dialog.addEventListener('pointerdown', onDown);
     dialog.addEventListener('pointerup', onUp);
@@ -82,18 +98,14 @@ export default function OcrSnapModal({ open, onClose, activeDocId, onInsertText 
   }, [onClose]);
 
   useEffect(() => {
-    if (!imageBlob) {
-      setPreviewUrl('');
-      return undefined;
-    }
+    if (!imageBlob) return setPreviewUrl('');
     const url = URL.createObjectURL(imageBlob);
     setPreviewUrl(url);
     return () => URL.revokeObjectURL(url);
   }, [imageBlob]);
 
   useEffect(() => {
-    if (!rawText && !cleanedText) return;
-    setEditableText(cleanEnabled ? cleanedText : rawText);
+    if (rawText || cleanedText) setEditableText(cleanEnabled ? cleanedText : rawText);
   }, [cleanEnabled, rawText, cleanedText]);
 
   const handleClearImage = () => {
@@ -115,16 +127,15 @@ export default function OcrSnapModal({ open, onClose, activeDocId, onInsertText 
     setIsProcessing(true);
     setProgress(5);
     setStatusText('Starting OCR...');
-
     try {
-      const result = await runClientOcr(blob, ({ status, progress: pct }) => {
+      const res = await runClientOcr(blob, ({ status, progress: pct }) => {
         setStatusText(status);
         setProgress(pct);
       });
-      setRawText(result.rawText);
-      setCleanedText(result.cleanedText);
-      setEditableText(cleanEnabled ? result.cleanedText : result.rawText);
-      setStatusText(result.rawText ? 'Text extracted' : 'No text detected in image.');
+      setRawText(res.rawText);
+      setCleanedText(res.cleanedText);
+      setEditableText(cleanEnabled ? res.cleanedText : res.rawText);
+      setStatusText(res.rawText ? 'Text extracted' : 'No text detected in image.');
       setProgress(100);
     } catch (err) {
       setErrorMsg(err.message || 'OCR extraction failed.');
@@ -135,93 +146,62 @@ export default function OcrSnapModal({ open, onClose, activeDocId, onInsertText 
     }
   };
 
-  // Snap Screen
   const handleSnapScreen = async () => {
     if (!navigator.mediaDevices?.getDisplayMedia) {
-      setErrorMsg('Screen capture is not supported in this browser.');
-      return;
+      return setErrorMsg('Screen capture is not supported in this browser.');
     }
     setErrorMsg('');
     const dialog = dialogRef.current;
     isCapturingRef.current = true;
     if (dialog?.open) dialog.close();
-
     let stream = null;
     try {
-      stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { cursor: 'never' },
-        audio: false,
-      });
-      const video = document.createElement('video');
-      video.srcObject = stream;
-      video.muted = true;
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: { cursor: 'never' }, audio: false });
+      const video = Object.assign(document.createElement('video'), { srcObject: stream, muted: true });
       await new Promise((resolve, reject) => {
-        video.onloadedmetadata = () => resolve();
+        video.onloadedmetadata = resolve;
         video.onerror = () => reject(new Error('Failed to load captured video stream.'));
       });
       await video.play();
-      await new Promise((resolve) => setTimeout(resolve, 150));
-
-      const canvas = document.createElement('canvas');
-      canvas.width = video.videoWidth || 1280;
-      canvas.height = video.videoHeight || 720;
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-
+      await new Promise((r) => setTimeout(r, 150));
+      const canvas = Object.assign(document.createElement('canvas'), {
+        width: video.videoWidth || 1280,
+        height: video.videoHeight || 720,
+      });
+      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
       const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
       if (dialog && open && !dialog.open) dialog.showModal();
       isCapturingRef.current = false;
-
-      if (blob) {
-        await processImageBlob(blob, `screen-snap-${Date.now()}.png`);
-      }
+      if (blob) await processImageBlob(blob, `screen-snap-${Date.now()}.png`);
     } catch (err) {
-      if (dialog && open && !dialog.open) dialog.showModal();
-      isCapturingRef.current = false;
-      if (err?.name === 'NotAllowedError' || err?.name === 'AbortError') {
-        setStatusText('Screen capture cancelled.');
-      } else {
-        setErrorMsg(err?.message || 'Unable to capture screen.');
-      }
+      if (err?.name === 'NotAllowedError' || err?.name === 'AbortError') setStatusText('Screen capture cancelled.');
+      else setErrorMsg(err?.message || 'Unable to capture screen.');
     } finally {
-      if (stream) {
-        stream.getTracks().forEach((track) => track.stop());
-      }
+      stream?.getTracks().forEach((t) => t.stop());
       isCapturingRef.current = false;
       if (dialog && open && !dialog.open) dialog.showModal();
     }
   };
 
   const handleModalPaste = async (e) => {
-    const items = e.clipboardData?.items;
-    if (!items) return;
-    for (const item of items) {
-      if (item.type.startsWith('image/')) {
-        e.preventDefault();
-        const file = item.getAsFile();
-        if (file) {
-          await processImageBlob(file, file.name || 'pasted-image.png');
-        }
-        return;
-      }
-    }
+    const imgItem = Array.from(e.clipboardData?.items || []).find((i) => i.type.startsWith('image/'));
+    if (!imgItem) return;
+    e.preventDefault();
+    const file = imgItem.getAsFile();
+    if (file) await processImageBlob(file, file.name || 'pasted-image.png');
   };
 
   const handleFileSelected = async (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
-    await processImageBlob(file, file.name || 'uploaded-image.png');
+    if (file) await processImageBlob(file, file.name || 'uploaded-image.png');
   };
 
   const handleDrop = async (e) => {
     e.preventDefault();
     setIsDragging(false);
     const file = Array.from(e.dataTransfer?.files || []).find((f) => f.type.startsWith('image/'));
-    if (!file) {
-      setErrorMsg('Please drop a valid image file (PNG, JPEG, WEBP, GIF, BMP).');
-      return;
-    }
+    if (!file) return setErrorMsg('Please drop a valid image file (PNG, JPEG, WEBP, GIF, BMP).');
     await processImageBlob(file, file.name);
   };
 
@@ -230,11 +210,9 @@ export default function OcrSnapModal({ open, onClose, activeDocId, onInsertText 
     try {
       await navigator.clipboard.writeText(editableText);
     } catch {
-      const ta = document.createElement('textarea');
-      ta.value = editableText;
+      const ta = Object.assign(document.createElement('textarea'), { value: editableText });
       ta.setAttribute('readonly', '');
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
+      Object.assign(ta.style, { position: 'fixed', opacity: '0' });
       document.body.appendChild(ta);
       ta.select();
       document.execCommand('copy');
@@ -321,38 +299,22 @@ export default function OcrSnapModal({ open, onClose, activeDocId, onInsertText 
           </div>
         )}
 
-        {/* Source Buttons: Snap Screen & Upload Image */}
         <div className="grid grid-cols-2 gap-2.5">
-          <button
-            type="button"
+          <SourceButton
             autoFocus
             disabled={isProcessing}
             onClick={handleSnapScreen}
-            className="flex items-center gap-2.5 p-3 rounded-xl bg-white hover:bg-[#F3F1EC] border border-[#E5E2DC] text-left transition-colors disabled:opacity-60"
-          >
-            <span className="w-8 h-8 rounded-lg bg-[#C85A32]/10 text-[#C85A32] flex items-center justify-center shrink-0">
-              <Camera className="w-4 h-4" />
-            </span>
-            <div>
-              <div className="text-xs font-semibold text-[#1F2328]">Snap Screen</div>
-              <div className="text-[11px] text-[#656D76]">Capture window or screen</div>
-            </div>
-          </button>
-
-          <button
-            type="button"
+            icon={Camera}
+            title="Snap Screen"
+            subtitle="Capture window or screen"
+          />
+          <SourceButton
             disabled={isProcessing}
             onClick={() => fileInputRef.current?.click()}
-            className="flex items-center gap-2.5 p-3 rounded-xl bg-white hover:bg-[#F3F1EC] border border-[#E5E2DC] text-left transition-colors disabled:opacity-60"
-          >
-            <span className="w-8 h-8 rounded-lg bg-[#C85A32]/10 text-[#C85A32] flex items-center justify-center shrink-0">
-              <Upload className="w-4 h-4" />
-            </span>
-            <div>
-              <div className="text-xs font-semibold text-[#1F2328]">Upload Image</div>
-              <div className="text-[11px] text-[#656D76]">PNG, JPEG, WEBP, GIF, BMP</div>
-            </div>
-          </button>
+            icon={Upload}
+            title="Upload Image"
+            subtitle="PNG, JPEG, WEBP, GIF, BMP"
+          />
         </div>
 
         <input
@@ -363,7 +325,6 @@ export default function OcrSnapModal({ open, onClose, activeDocId, onInsertText 
           className="hidden"
         />
 
-        {/* Dropzone & Image Preview */}
         <div
           onDragOver={(e) => {
             e.preventDefault();
@@ -403,7 +364,6 @@ export default function OcrSnapModal({ open, onClose, activeDocId, onInsertText 
           )}
         </div>
 
-        {/* Progress & Status */}
         {(statusText || showProgressBar) && (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs">
@@ -421,7 +381,6 @@ export default function OcrSnapModal({ open, onClose, activeDocId, onInsertText 
           </div>
         )}
 
-        {/* Extracted Text Preview & Actions */}
         <div className="space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <label htmlFor="ocr-extracted-text" className="text-xs font-semibold text-[#1F2328]">
@@ -482,7 +441,6 @@ export default function OcrSnapModal({ open, onClose, activeDocId, onInsertText 
                 {copied ? <Check className="w-3.5 h-3.5 text-[#2E7D5B]" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>{copied ? 'Copied!' : 'Copy Text'}</span>
               </button>
-
               <button
                 type="button"
                 disabled={!editableText.trim()}
@@ -495,43 +453,39 @@ export default function OcrSnapModal({ open, onClose, activeDocId, onInsertText 
           </div>
         </div>
 
-        {/* Saved Images in Supabase with Delete option */}
         {savedImages.length > 0 && (
           <div className="pt-3 border-t border-[#E5E2DC] space-y-2">
             <h2 className="text-xs font-semibold text-[#1F2328]">Saved Images ({savedImages.length})</h2>
             <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
-              {savedImages.map((img) => {
-                const imgSrc = img.url.startsWith('http') ? img.url : `${API_BASE}${img.url}`;
-                return (
-                  <div
-                    key={img.id}
-                    className="flex items-center justify-between gap-2 p-2 rounded-xl bg-white border border-[#E5E2DC]"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <img
-                        src={imgSrc}
-                        alt={img.name}
-                        className="w-9 h-9 rounded-lg object-cover border border-[#E5E2DC] bg-[#FAF9F6] shrink-0"
-                      />
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium truncate">{img.name}</div>
-                        <div className="text-[10px] font-mono text-[#656D76]">
-                          {Math.max(1, Math.round((img.size_bytes || 0) / 1024))} KB
-                        </div>
+              {savedImages.map((img) => (
+                <div
+                  key={img.id}
+                  className="flex items-center justify-between gap-2 p-2 rounded-xl bg-white border border-[#E5E2DC]"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <img
+                      src={img.url.startsWith('http') ? img.url : `${API_BASE}${img.url}`}
+                      alt={img.name}
+                      className="w-9 h-9 rounded-lg object-cover border border-[#E5E2DC] bg-[#FAF9F6] shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium truncate">{img.name}</div>
+                      <div className="text-[10px] font-mono text-[#656D76]">
+                        {Math.max(1, Math.round((img.size_bytes || 0) / 1024))} KB
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      disabled={deletingId === img.id}
-                      onClick={() => handleDeleteSavedImage(img.id)}
-                      className="px-2.5 py-1 rounded-lg bg-[#FDF3F1] hover:bg-[#FCE4DF] border border-[#B93822]/25 text-xs font-medium text-[#9B2915] inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>{deletingId === img.id ? 'Deleting...' : 'Delete'}</span>
-                    </button>
                   </div>
-                );
-              })}
+                  <button
+                    type="button"
+                    disabled={deletingId === img.id}
+                    onClick={() => handleDeleteSavedImage(img.id)}
+                    className="px-2.5 py-1 rounded-lg bg-[#FDF3F1] hover:bg-[#FCE4DF] border border-[#B93822]/25 text-xs font-medium text-[#9B2915] inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{deletingId === img.id ? 'Deleting...' : 'Delete'}</span>
+                  </button>
+                </div>
+              ))}
             </div>
           </div>
         )}

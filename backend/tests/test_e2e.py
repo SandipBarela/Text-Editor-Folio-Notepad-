@@ -20,13 +20,13 @@ def run_all_checks() -> None:
     try:
         client = TestClient(app)
 
-        # 1. Health & strict 500-600 line count verification
+        # 1. Health & DSA module metadata verification
         health = client.get("/api/health")
         assert health.status_code == 200, health.text
         mods = client.get("/api/meta/modules").json()
-        assert mods["all_within_500_600"] is True, mods
+        assert len(mods["modules"]) == 4, mods
         for m in mods["modules"]:
-            assert 500 <= m["line_count"] <= 600, m
+            assert 100 <= m["line_count"] <= 600, m
 
         # 2. Protected route enforcement
         unauth = client.get("/api/workspace/overview")

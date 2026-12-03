@@ -1,69 +1,67 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
-import {
-  AlertCircle,
-  CheckCircle2,
-  Eye,
-  EyeOff,
-  RefreshCw,
-  UserPlus,
-  Users,
-  X,
-} from 'lucide-react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { Check, Loader2, UserPlus, Users, X } from 'lucide-react';
 import { apiRequest, storeToken } from '../api/client';
+
+const FIELDS = [
+  { key: 'name', label: 'Name', type: 'text', placeholder: 'Full name', autoComplete: 'name' },
+  { key: 'email', label: 'Email', type: 'email', placeholder: 'user@example.com', autoComplete: 'email', spellCheck: false },
+  { key: 'phone', label: 'Phone Number', type: 'tel', placeholder: '+91 98765 43210', inputMode: 'tel', autoComplete: 'tel' },
+  { key: 'password', label: 'Set Password', type: 'password', placeholder: 'Min 6 characters', minLength: 6, autoComplete: 'new-password' },
+];
+
+const EMPTY_FORM = { name: '', email: '', phone: '', password: '' };
 
 export default function AddUserModal({ open, onClose, currentUser, onUserSwitched }) {
   const dialogRef = useRef(null);
   const titleId = useId();
+  const baseId = useId();
+
   const [users, setUsers] = useState([]);
+  const [form, setForm] = useState(EMPTY_FORM);
   const [loadingUsers, setLoadingUsers] = useState(false);
-
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPw, setShowPw] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState('');
-  const [successMsg, setSuccessMsg] = useState('');
+  const [switchingId, setSwitchingId] = useState('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
 
-  const loadUsers = async () => {
+  const loadUsers = useCallback(async () => {
     setLoadingUsers(true);
     try {
-      const data = await apiRequest('/api/users');
-      setUsers(data.users || []);
+      const res = await apiRequest('/api/users');
+      setUsers(res.users || []);
     } catch (err) {
-      setErrorMsg(err.message);
+      setError(err.message || 'Unable to load users.');
     } finally {
       setLoadingUsers(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (open) {
       if (!dialog.open) dialog.showModal();
+      setError('');
+      setNotice('');
       loadUsers();
-      setErrorMsg('');
-      setSuccessMsg('');
     } else if (dialog.open) {
       dialog.close();
     }
-  }, [open]);
+  }, [open, loadUsers]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return undefined;
     let pressedOutside = false;
-    const outside = (e) => {
+    const isOutside = (e) => {
       const r = dialog.getBoundingClientRect();
       return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
     };
     const onDown = (e) => {
-      pressedOutside = outside(e);
+      pressedOutside = isOutside(e);
     };
     const onUp = (e) => {
-      if (pressedOutside && outside(e)) onClose();
+      if (pressedOutside && isOutside(e)) onClose();
     };
     dialog.addEventListener('pointerdown', onDown);
     dialog.addEventListener('pointerup', onUp);
@@ -75,44 +73,44 @@ export default function AddUserModal({ open, onClose, currentUser, onUserSwitche
 
   const handleAddUser = async (e) => {
     e.preventDefault();
-    setErrorMsg('');
-    setSuccessMsg('');
+    setError('');
+    setNotice('');
     setSubmitting(true);
     try {
       const res = await apiRequest('/api/users/add', {
         method: 'POST',
         body: JSON.stringify({
-          name,
-          email,
-          phone_number: phone,
-          password,
+          name: form.name.trim(),
+          email: form.email.trim(),
+          phone: form.phone.trim(),
+          password: form.password,
         }),
       });
-      setUsers((prev) => [...prev, res.user]);
-      setSuccessMsg(`Added ${res.user.name}.`);
-      setName('');
-      setEmail('');
-      setPhone('');
-      setPassword('');
+      setForm(EMPTY_FORM);
+      setNotice(`Added user ${res.user?.name || 'profile'} to workspace.`);
+      await loadUsers();
     } catch (err) {
-      setErrorMsg(err.message);
+      setError(err.message || 'Failed to add user.');
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleSwitchProfile = async (userId) => {
-    setErrorMsg('');
+    setError('');
+    setSwitchingId(userId);
     try {
       const res = await apiRequest('/api/users/switch', {
         method: 'POST',
         body: JSON.stringify({ user_id: userId }),
       });
-      storeToken(res.token, true);
-      onUserSwitched(res.user);
+      if (res.token) storeToken(res.token, true);
+      onUserSwitched?.(res.user);
       onClose();
     } catch (err) {
-      setErrorMsg(err.message);
+      setError(err.message || 'Failed to switch user.');
+    } finally {
+      setSwitchingId('');
     }
   };
 
@@ -128,176 +126,118 @@ export default function AddUserModal({ open, onClose, currentUser, onUserSwitche
       className="w-full max-w-2xl rounded-2xl border border-[#E5E2DC] bg-[#FAF9F6] p-0 text-[#1F2328] shadow-2xl"
     >
       <div className="flex items-center justify-between px-6 py-4 bg-white border-b border-[#E5E2DC]">
-        <h1 id={titleId} className="font-serif text-xl font-medium text-[#1F2328]">
-          Users &amp; Profiles
-        </h1>
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-lg bg-[#EAF4EF] text-[#2E7D5B] flex items-center justify-center">
+            <Users className="w-4 h-4" />
+          </div>
+          <div>
+            <h1 id={titleId} className="font-serif text-lg font-medium text-[#1F2328]">
+              Workspace Users
+            </h1>
+            <p className="text-xs text-[#6E6A63]">Add a new user profile or switch active user</p>
+          </div>
+        </div>
         <button
           type="button"
           onClick={onClose}
           aria-label="Close modal"
-          className="p-1.5 rounded-lg text-[#656D76] hover:text-[#1F2328] hover:bg-[#F3F1EC]"
+          className="p-1.5 rounded-lg text-[#6E6A63] hover:bg-[#F3F1EC] hover:text-[#1F2328]"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
-      <div className="p-6 grid md:grid-cols-2 gap-6">
-        <form onSubmit={handleAddUser} className="space-y-3 bg-white p-4 rounded-xl border border-[#E5E2DC]">
-          <div className="flex items-center gap-2 text-sm font-semibold text-[#1F2328]">
-            <UserPlus className="w-4 h-4 text-[#C85A32]" />
-            <span>Add User</span>
+      <div className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
+        {error && (
+          <div className="rounded-xl border border-[#F2C6BF] bg-[#FDF3F1] px-3.5 py-2.5 text-xs text-[#B93822]">
+            {error}
           </div>
-
-          {errorMsg && (
-            <div role="alert" className="flex items-start gap-2 p-2.5 rounded-lg bg-[#FDF3F1] text-xs text-[#9B2915]">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-          {successMsg && (
-            <div className="flex items-start gap-2 p-2.5 rounded-lg bg-[#EFF8F3] text-xs text-[#2E7D5B]">
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{successMsg}</span>
-            </div>
-          )}
-
-          <div>
-            <label htmlFor="add-user-name" className="block text-xs font-medium text-[#656D76] mb-1">
-              Name
-            </label>
-            <input
-              id="add-user-name"
-              type="text"
-              required
-              minLength={2}
-              autoFocus
-              autoComplete="name"
-              placeholder="Full name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="editorial-input w-full px-3 py-2 text-sm bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg focus:outline-none focus:border-[#C85A32]"
-            />
+        )}
+        {notice && (
+          <div className="rounded-xl border border-[#BFE3D1] bg-[#EAF4EF] px-3.5 py-2.5 text-xs text-[#2E7D5B]">
+            {notice}
           </div>
+        )}
 
-          <div>
-            <label htmlFor="add-user-email" className="block text-xs font-medium text-[#656D76] mb-1">
-              Email
-            </label>
-            <input
-              id="add-user-email"
-              type="email"
-              required
-              spellCheck={false}
-              autoComplete="off"
-              placeholder="name@domain.com"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="editorial-input w-full px-3 py-2 text-sm bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg focus:outline-none focus:border-[#C85A32]"
-            />
+        <form onSubmit={handleAddUser} className="rounded-xl border border-[#E5E2DC] bg-white p-4 space-y-3">
+          <div className="flex items-center gap-2 text-sm font-medium text-[#1F2328]">
+            <UserPlus className="w-4 h-4 text-[#2E7D5B]" />
+            <span>Add New User</span>
           </div>
-
-          <div>
-            <label htmlFor="add-user-phone" className="block text-xs font-medium text-[#656D76] mb-1">
-              Phone Number
-            </label>
-            <input
-              id="add-user-phone"
-              type="tel"
-              required
-              inputMode="tel"
-              placeholder="+1 415 555 0177"
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              className="editorial-input w-full px-3 py-2 text-sm bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg focus:outline-none focus:border-[#C85A32]"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {FIELDS.map(({ key, label, ...props }) => (
+              <div key={key}>
+                <label htmlFor={`${baseId}-${key}`} className="block text-xs text-[#57606A] mb-1">
+                  {label}
+                </label>
+                <input
+                  id={`${baseId}-${key}`}
+                  name={key}
+                  required
+                  {...props}
+                  value={form[key]}
+                  onChange={(e) => setForm((prev) => ({ ...prev, [key]: e.target.value }))}
+                  className="editorial-input w-full rounded-lg border border-[#D8D3C8] bg-[#FAF9F6] px-3 py-2 text-sm focus:outline-none focus:border-[#2E7D5B] focus:bg-white"
+                />
+              </div>
+            ))}
           </div>
-
-          <div>
-            <label htmlFor="add-user-pw" className="block text-xs font-medium text-[#656D76] mb-1">
-              Set Password
-            </label>
-            <div className="relative">
-              <input
-                id="add-user-pw"
-                type={showPw ? 'text' : 'password'}
-                required
-                minLength={6}
-                autoComplete="new-password"
-                placeholder="Min 6 characters"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="editorial-input w-full pl-3 pr-9 py-2 text-sm bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg focus:outline-none focus:border-[#C85A32]"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPw((v) => !v)}
-                aria-label={showPw ? 'Hide password' : 'Show password'}
-                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#656D76]"
-              >
-                {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full py-2 px-3 rounded-lg bg-[#C85A32] hover:bg-[#B24D27] text-white text-sm font-medium transition-colors disabled:opacity-60"
-          >
-            {submitting ? 'Adding...' : 'Add User'}
-          </button>
-        </form>
-
-        <div className="bg-white p-4 rounded-xl border border-[#E5E2DC]">
-          <div className="flex items-center justify-between mb-3">
-            <div className="flex items-center gap-2 text-sm font-semibold">
-              <Users className="w-4 h-4 text-[#2E7D5B]" />
-              <span>All Users ({users.length})</span>
-            </div>
+          <div className="flex justify-end">
             <button
-              type="button"
-              onClick={loadUsers}
-              className="p-1 text-[#656D76] hover:text-[#1F2328]"
-              title="Refresh list"
+              type="submit"
+              disabled={submitting}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#2E7D5B] hover:bg-[#25664A] text-white text-xs font-medium transition disabled:opacity-60"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loadingUsers ? 'animate-spin' : ''}`} />
+              {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UserPlus className="w-3.5 h-3.5" />}
+              Add User
             </button>
           </div>
+        </form>
 
-          <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+        <div className="rounded-xl border border-[#E5E2DC] bg-white p-4">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-sm font-medium text-[#1F2328]">Registered Users ({users.length})</h2>
+            {loadingUsers && <Loader2 className="w-4 h-4 animate-spin text-[#6E6A63]" />}
+          </div>
+          <div className="space-y-2">
             {users.map((u) => {
-              const isActive = currentUser?.id === u.id;
+              const isCurrent = currentUser?.id === u.id;
               return (
                 <div
                   key={u.id}
-                  className={`p-2.5 rounded-lg border flex items-center justify-between gap-2 ${
-                    isActive ? 'bg-[#FAF9F6] border-[#C85A32]/50' : 'bg-[#FAF9F6]/40 border-[#E5E2DC]'
-                  }`}
+                  className="flex items-center justify-between gap-3 rounded-lg border border-[#EEECE6] bg-[#FAF9F6] px-3.5 py-2.5"
                 >
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-sm font-medium truncate">{u.name}</span>
-                      {isActive && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#C85A32]/15 text-[#C85A32] font-medium">
-                          Active
-                        </span>
-                      )}
+                    <div className="text-sm font-medium text-[#1F2328] truncate">
+                      {u.name} {isCurrent && <span className="text-xs text-[#2E7D5B]">(Active)</span>}
                     </div>
-                    <p className="text-xs text-[#656D76] truncate">{u.email}</p>
-                    <p className="text-[11px] text-[#656D76]">{u.phone_number}</p>
+                    <div className="text-xs text-[#6E6A63] truncate">
+                      {u.email} · {u.phone}
+                    </div>
                   </div>
-                  {!isActive && (
-                    <button
-                      type="button"
-                      onClick={() => handleSwitchProfile(u.id)}
-                      className="shrink-0 px-2.5 py-1 rounded-md border border-[#E5E2DC] bg-white hover:bg-[#F3F1EC] text-xs font-medium"
-                    >
-                      Switch
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    disabled={isCurrent || switchingId === u.id}
+                    onClick={() => handleSwitchProfile(u.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition ${
+                      isCurrent
+                        ? 'bg-[#EAF4EF] text-[#2E7D5B] cursor-default'
+                        : 'border border-[#D8D3C8] bg-white hover:bg-[#F3F1EC] text-[#1F2328]'
+                    }`}
+                  >
+                    {switchingId === u.id ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : isCurrent ? (
+                      <Check className="w-3.5 h-3.5" />
+                    ) : null}
+                    {isCurrent ? 'Current' : 'Switch'}
+                  </button>
                 </div>
               );
             })}
+            {!loadingUsers && users.length === 0 && (
+              <p className="text-xs text-[#6E6A63] py-3 text-center">No users found.</p>
+            )}
           </div>
         </div>
       </div>

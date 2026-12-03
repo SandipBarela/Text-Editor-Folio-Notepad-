@@ -22,10 +22,8 @@ import AddUserModal from './AddUserModal';
 import OcrSnapModal from './OcrSnapModal';
 
 let localSeq = 1000;
-function nextLocalLineId() {
-  localSeq += 1;
-  return `ln-loc-${localSeq}`;
-}
+const nextLocalLineId = () => `ln-loc-${(localSeq += 1)}`;
+const snapshotLinesCopy = (list) => list.map((l) => ({ line_id: l.line_id, content: l.content }));
 
 function computeStats(lineList) {
   let words = 0;
@@ -33,10 +31,8 @@ function computeStats(lineList) {
   for (let i = 0; i < lineList.length; i += 1) {
     const c = lineList[i].content || '';
     chars += c.length;
-    const trimmed = c.trim();
-    if (trimmed) {
-      words += trimmed.split(/\s+/).length;
-    }
+    const t = c.trim();
+    if (t) words += t.split(/\s+/).length;
   }
   return { line_count: lineList.length, word_count: words, char_count: chars };
 }
@@ -53,14 +49,8 @@ const LineRow = memo(function LineRow({
   onPasteLine,
 }) {
   return (
-    <div
-      className={`flex items-center gap-3 rounded px-1.5 ${
-        isMatched ? 'bg-[#FFF3CD]/60' : 'hover:bg-[#FAF9F6]'
-      }`}
-    >
-      <span className="w-7 shrink-0 text-right font-mono text-[11px] text-[#B5AFA4] select-none">
-        {idx + 1}
-      </span>
+    <div className={`flex items-center gap-3 rounded px-1.5 ${isMatched ? 'bg-[#FFF3CD]/60' : 'hover:bg-[#FAF9F6]'}`}>
+      <span className="w-7 shrink-0 text-right font-mono text-[11px] text-[#B5AFA4] select-none">{idx + 1}</span>
       <input
         ref={(el) => registerRef(line.line_id, el)}
         type="text"
@@ -77,6 +67,21 @@ const LineRow = memo(function LineRow({
     </div>
   );
 });
+
+function ToolbarBtn({ icon: Icon, iconCls = '', label, labelCls = 'hidden md:inline', active = false, className = '', ...props }) {
+  return (
+    <button
+      type="button"
+      {...props}
+      className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 disabled:opacity-40 ${
+        active ? 'bg-[#FFF7F4] border-[#C85A32] text-[#C85A32]' : 'bg-white border-[#E5E2DC] hover:bg-[#F3F1EC]'
+      } ${className}`}
+    >
+      <Icon className={`w-3.5 h-3.5 ${iconCls}`} />
+      {label && <span className={labelCls}>{label}</span>}
+    </button>
+  );
+}
 
 export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -95,7 +100,6 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
 
   const [newDocTitle, setNewDocTitle] = useState('');
   const [creatingDoc, setCreatingDoc] = useState(false);
-
   const [findOpen, setFindOpen] = useState(false);
   const [findPattern, setFindPattern] = useState('');
   const [replaceText, setReplaceText] = useState('');
@@ -122,14 +126,11 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
   const showToast = useCallback((type, message, durationMs = 3500) => {
     if (toastTimer.current) clearTimeout(toastTimer.current);
     setOcrToast({ type, message });
-    if (durationMs > 0) {
-      toastTimer.current = setTimeout(() => setOcrToast(null), durationMs);
-    }
+    if (durationMs > 0) toastTimer.current = setTimeout(() => setOcrToast(null), durationMs);
   }, []);
 
   const pushUndoSnapshot = useCallback((snapshotLines) => {
-    const copy = snapshotLines.map((l) => ({ line_id: l.line_id, content: l.content }));
-    undoStackRef.current.push(copy);
+    undoStackRef.current.push(snapshotLinesCopy(snapshotLines));
     if (undoStackRef.current.length > 150) undoStackRef.current.shift();
     redoStackRef.current = [];
     setUndoCount(undoStackRef.current.length);
@@ -142,30 +143,24 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
     return data.documents || [];
   }, []);
 
-  const syncLinesToBackend = useCallback(
-    async (docId, lineList, showSavedBanner = false) => {
-      if (!docId) return;
-      const versionAtStart = dirtyVersionRef.current;
-      const fullContent = lineList.map((l) => l.content).join('\n');
-      await apiRequest(`/api/documents/${docId}/sync-content`, {
-        method: 'POST',
-        body: JSON.stringify({ content: fullContent }),
-      });
-      await apiRequest(`/api/documents/${docId}/save-flush`, { method: 'POST' });
-
-      // Never overwrite local editor lines if user typed again while sync was in flight
-      if (dirtyVersionRef.current === versionAtStart) {
-        setSaveStatus(showSavedBanner ? 'Data is saved in the database' : 'Saved');
-      }
-    },
-    []
-  );
+  const syncLinesToBackend = useCallback(async (docId, lineList, showSavedBanner = false) => {
+    if (!docId) return;
+    const versionAtStart = dirtyVersionRef.current;
+    await apiRequest(`/api/documents/${docId}/sync-content`, {
+      method: 'POST',
+      body: JSON.stringify({ content: lineList.map((l) => l.content).join('\n') }),
+    });
+    await apiRequest(`/api/documents/${docId}/save-flush`, { method: 'POST' });
+    if (dirtyVersionRef.current === versionAtStart) {
+      setSaveStatus(showSavedBanner ? 'Data is saved in the database' : 'Saved');
+    }
+  }, []);
 
   const scheduleIdleSave = useCallback(
     (docId) => {
       if (idleSaveTimer.current) clearTimeout(idleSaveTimer.current);
+      if (!docId) return;
       idleSaveTimer.current = setTimeout(async () => {
-        if (!docId) return;
         try {
           await syncLinesToBackend(docId, linesRef.current, false);
         } catch {
@@ -176,12 +171,21 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
     [syncLinesToBackend]
   );
 
+  const commitLocalLines = useCallback(
+    (nextLinesOrFn, docId = activeDoc?.id) => {
+      dirtyVersionRef.current += 1;
+      setLines(nextLinesOrFn);
+      setSaveStatus('Unsaved');
+      if (docId) scheduleIdleSave(docId);
+    },
+    [activeDoc?.id, scheduleIdleSave]
+  );
+
   const openDocument = useCallback(async (docId) => {
     if (!docId) return;
     if (idleSaveTimer.current) clearTimeout(idleSaveTimer.current);
     const detail = await apiRequest(`/api/documents/${docId}`);
-    const loadedLines =
-      detail.lines && detail.lines.length > 0 ? detail.lines : [{ line_id: 'ln-0001', content: '' }];
+    const loadedLines = detail.lines?.length ? detail.lines : [{ line_id: 'ln-0001', content: '' }];
     setActiveDoc(detail.document);
     setLines(loadedLines);
     undoStackRef.current = [];
@@ -190,12 +194,7 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
     setRedoCount(0);
     setFindInfo(null);
     setCursorPos({ line: 1, col: 1 });
-    cursorRef.current = {
-      lineIndex: 0,
-      lineId: loadedLines[0]?.line_id || null,
-      selectionStart: 0,
-      selectionEnd: 0,
-    };
+    cursorRef.current = { lineIndex: 0, lineId: loadedLines[0]?.line_id || null, selectionStart: 0, selectionEnd: 0 };
     setSaveStatus('Saved');
   }, []);
 
@@ -203,9 +202,7 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
     (async () => {
       try {
         const docs = await fetchDocuments();
-        if (docs.length > 0) {
-          await openDocument(docs[0].id);
-        }
+        if (docs.length > 0) await openDocument(docs[0].id);
       } catch {
         // handled by auth gate
       }
@@ -234,15 +231,20 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
   const focusLine = useCallback((lineId, col = 0, lineNum = 1) => {
     requestAnimationFrame(() => {
       const el = lineRefs.current[lineId];
-      if (el) {
-        el.focus();
-        const clamped = Math.max(0, Math.min(col, el.value.length));
-        el.setSelectionRange(clamped, clamped);
-        cursorRef.current = { lineIndex: lineNum - 1, lineId, selectionStart: clamped, selectionEnd: clamped };
-        setCursorPos({ line: lineNum, col: clamped + 1 });
-      }
+      if (!el) return;
+      el.focus();
+      const clamped = Math.max(0, Math.min(col, el.value.length));
+      el.setSelectionRange(clamped, clamped);
+      cursorRef.current = { lineIndex: lineNum - 1, lineId, selectionStart: clamped, selectionEnd: clamped };
+      setCursorPos({ line: lineNum, col: clamped + 1 });
     });
   }, []);
+
+  const focusLastLineEnd = useCallback(() => {
+    if (linesRef.current.length === 0) return;
+    const last = linesRef.current[linesRef.current.length - 1];
+    focusLine(last.line_id, last.content.length, linesRef.current.length);
+  }, [focusLine]);
 
   const trackCursor = useCallback((idx, lineId, el) => {
     const start = el?.selectionStart ?? 0;
@@ -251,33 +253,25 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
     setCursorPos((prev) => (prev.line === idx + 1 && prev.col === start + 1 ? prev : { line: idx + 1, col: start + 1 }));
   }, []);
 
-  // Zero-lag synchronous local keystroke handler + debounced background save
   const handleLineChange = useCallback(
     (idx, lineId, newContent, cursorCol) => {
-      if (!typingSnapshotTimer.current) {
-        pushUndoSnapshot(linesRef.current);
-      } else {
-        clearTimeout(typingSnapshotTimer.current);
-      }
+      if (!typingSnapshotTimer.current) pushUndoSnapshot(linesRef.current);
+      else clearTimeout(typingSnapshotTimer.current);
       typingSnapshotTimer.current = setTimeout(() => {
         typingSnapshotTimer.current = null;
       }, 650);
 
-      dirtyVersionRef.current += 1;
-      setLines((prev) => {
+      commitLocalLines((prev) => {
         const next = prev.slice();
         next[idx] = { ...next[idx], content: newContent };
         return next;
       });
       cursorRef.current = { lineIndex: idx, lineId, selectionStart: cursorCol, selectionEnd: cursorCol };
       setCursorPos({ line: idx + 1, col: cursorCol + 1 });
-      setSaveStatus('Unsaved');
-      if (activeDoc) scheduleIdleSave(activeDoc.id);
     },
-    [activeDoc, pushUndoSnapshot, scheduleIdleSave]
+    [commitLocalLines, pushUndoSnapshot]
   );
 
-  // Instant optimistic Enter split, Backspace merge, and Arrow navigation
   const handleLineKeyDown = useCallback(
     (e, line, idx) => {
       if (e.key === 'Enter') {
@@ -285,22 +279,14 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
         const col = e.currentTarget.selectionStart ?? line.content.length;
         const current = linesRef.current;
         pushUndoSnapshot(current);
-
-        const leftText = line.content.slice(0, col);
-        const rightText = line.content.slice(col);
         const newId = nextLocalLineId();
-        const nextLines = [
+        commitLocalLines([
           ...current.slice(0, idx),
-          { ...line, content: leftText },
-          { line_id: newId, content: rightText },
+          { ...line, content: line.content.slice(0, col) },
+          { line_id: newId, content: line.content.slice(col) },
           ...current.slice(idx + 1),
-        ];
-
-        dirtyVersionRef.current += 1;
-        setLines(nextLines);
-        setSaveStatus('Unsaved');
+        ]);
         focusLine(newId, 0, idx + 2);
-        if (activeDoc) scheduleIdleSave(activeDoc.id);
       } else if (
         e.key === 'Backspace' &&
         (e.currentTarget.selectionStart ?? 0) === 0 &&
@@ -310,32 +296,44 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
         e.preventDefault();
         const current = linesRef.current;
         pushUndoSnapshot(current);
-
         const prevLine = current[idx - 1];
         const joinCol = prevLine.content.length;
-        const mergedContent = prevLine.content + line.content;
-        const nextLines = [
+        commitLocalLines([
           ...current.slice(0, idx - 1),
-          { ...prevLine, content: mergedContent },
+          { ...prevLine, content: prevLine.content + line.content },
           ...current.slice(idx + 1),
-        ];
-
-        dirtyVersionRef.current += 1;
-        setLines(nextLines);
-        setSaveStatus('Unsaved');
+        ]);
         focusLine(prevLine.line_id, joinCol, idx);
-        if (activeDoc) scheduleIdleSave(activeDoc.id);
       } else if (e.key === 'ArrowUp' && idx > 0) {
         e.preventDefault();
-        const prevLine = linesRef.current[idx - 1];
-        focusLine(prevLine.line_id, e.currentTarget.selectionStart ?? 0, idx);
+        focusLine(linesRef.current[idx - 1].line_id, e.currentTarget.selectionStart ?? 0, idx);
       } else if (e.key === 'ArrowDown' && idx < linesRef.current.length - 1) {
         e.preventDefault();
-        const nextLine = linesRef.current[idx + 1];
-        focusLine(nextLine.line_id, e.currentTarget.selectionStart ?? 0, idx + 2);
+        focusLine(linesRef.current[idx + 1].line_id, e.currentTarget.selectionStart ?? 0, idx + 2);
       }
     },
-    [activeDoc, focusLine, pushUndoSnapshot, scheduleIdleSave]
+    [commitLocalLines, focusLine, pushUndoSnapshot]
+  );
+
+  const spliceTextIntoLine = useCallback(
+    (currentLines, idx, selStart, selEnd, insertedText, padNewlines = false) => {
+      const target = currentLines[idx];
+      const text = target.content || '';
+      const start = Math.max(0, Math.min(selStart ?? text.length, text.length));
+      const end = Math.max(start, Math.min(selEnd ?? start, text.length));
+      const before = text.slice(0, start);
+      const after = text.slice(end);
+      let mid = insertedText.replace(/\r\n/g, '\n');
+      if (padNewlines && mid.includes('\n')) {
+        if (before.length > 0 && !before.endsWith('\n')) mid = `\n${mid}`;
+        if (after.length > 0 && !after.startsWith('\n')) mid = `${mid}\n`;
+      }
+      const splitLines = `${before}${mid}${after}`
+        .split('\n')
+        .map((txt, offset) => (offset === 0 ? { ...target, content: txt } : { line_id: nextLocalLineId(), content: txt }));
+      return [...currentLines.slice(0, idx), ...splitLines, ...currentLines.slice(idx + 1)];
+    },
+    []
   );
 
   const insertTextAtCursor = useCallback(
@@ -343,59 +341,25 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
       if (!activeDoc || !rawInserted) return;
       const currentLines = linesRef.current;
       if (currentLines.length === 0) return;
-
       pushUndoSnapshot(currentLines);
       let targetIdx = currentLines.findIndex((l) => l.line_id === cursorRef.current.lineId);
-      if (targetIdx === -1) {
-        targetIdx = Math.max(0, Math.min(cursorRef.current.lineIndex, currentLines.length - 1));
-      }
-
-      const targetLine = currentLines[targetIdx];
-      const text = targetLine.content || '';
-      const selStart = Math.max(0, Math.min(cursorRef.current.selectionStart ?? text.length, text.length));
-      const selEnd = Math.max(selStart, Math.min(cursorRef.current.selectionEnd ?? selStart, text.length));
-
-      const beforePart = text.slice(0, selStart);
-      const afterPart = text.slice(selEnd);
-      const normalized = rawInserted.replace(/\r\n/g, '\n');
-
-      let insertion = normalized;
-      if (normalized.includes('\n')) {
-        if (beforePart.length > 0 && !beforePart.endsWith('\n')) insertion = `\n${insertion}`;
-        if (afterPart.length > 0 && !afterPart.startsWith('\n')) insertion = `${insertion}\n`;
-      }
-
-      const combinedLines = `${beforePart}${insertion}${afterPart}`.split('\n').map((txt, offset) =>
-        offset === 0 ? { ...targetLine, content: txt } : { line_id: nextLocalLineId(), content: txt }
+      if (targetIdx === -1) targetIdx = Math.max(0, Math.min(cursorRef.current.lineIndex, currentLines.length - 1));
+      commitLocalLines(
+        spliceTextIntoLine(currentLines, targetIdx, cursorRef.current.selectionStart, cursorRef.current.selectionEnd, rawInserted, true)
       );
-      const nextLines = [
-        ...currentLines.slice(0, targetIdx),
-        ...combinedLines,
-        ...currentLines.slice(targetIdx + 1),
-      ];
-
-      dirtyVersionRef.current += 1;
-      setLines(nextLines);
-      setSaveStatus('Unsaved');
-      scheduleIdleSave(activeDoc.id);
     },
-    [activeDoc, pushUndoSnapshot, scheduleIdleSave]
+    [activeDoc, commitLocalLines, pushUndoSnapshot, spliceTextIntoLine]
   );
 
   const runBackgroundImageOcr = useCallback(
     async (imageBlob, sourceLabel = 'image') => {
       showToast('info', `Extracting text from ${sourceLabel}...`, 0);
       try {
-        const res = await runClientOcr(imageBlob, ({ status, progress }) => {
-          showToast('info', `${status} (${progress}%)`, 0);
-        });
+        const res = await runClientOcr(imageBlob, ({ status, progress }) => showToast('info', `${status} (${progress}%)`, 0));
         const textToInsert = res.cleanedText || res.rawText;
-        if (!textToInsert) {
-          showToast('warn', 'No readable text detected in image.');
-        } else {
-          await insertTextAtCursor(textToInsert);
-          showToast('success', 'Extracted text inserted at cursor.');
-        }
+        if (!textToInsert) return showToast('warn', 'No readable text detected in image.');
+        await insertTextAtCursor(textToInsert);
+        showToast('success', 'Extracted text inserted at cursor.');
       } catch (err) {
         showToast('error', err.message || 'OCR failed for image.');
       }
@@ -405,8 +369,7 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
 
   const handlePasteLine = useCallback(
     async (e, idx, lineId) => {
-      const items = Array.from(e.clipboardData?.items || []);
-      const imageItem = items.find((it) => it.type.startsWith('image/'));
+      const imageItem = Array.from(e.clipboardData?.items || []).find((it) => it.type.startsWith('image/'));
       if (imageItem) {
         e.preventDefault();
         trackCursor(idx, lineId, e.currentTarget);
@@ -414,68 +377,47 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
         if (blob) await runBackgroundImageOcr(blob, 'pasted image');
         return;
       }
-
       const pasted = e.clipboardData.getData('text');
       if (!pasted.includes('\n')) return;
       e.preventDefault();
       const currentLines = linesRef.current;
       pushUndoSnapshot(currentLines);
-      const currentLine = currentLines[idx];
-      const selStart = e.currentTarget.selectionStart ?? currentLine.content.length;
-      const selEnd = e.currentTarget.selectionEnd ?? selStart;
-      const splitMerged = (
-        currentLine.content.slice(0, selStart) +
-        pasted.replace(/\r\n/g, '\n') +
-        currentLine.content.slice(selEnd)
-      )
-        .split('\n')
-        .map((txt, offset) => (offset === 0 ? { ...currentLine, content: txt } : { line_id: nextLocalLineId(), content: txt }));
-
-      const nextLines = [...currentLines.slice(0, idx), ...splitMerged, ...currentLines.slice(idx + 1)];
-      dirtyVersionRef.current += 1;
-      setLines(nextLines);
-      setSaveStatus('Unsaved');
-      if (activeDoc) scheduleIdleSave(activeDoc.id);
+      commitLocalLines(
+        spliceTextIntoLine(currentLines, idx, e.currentTarget.selectionStart, e.currentTarget.selectionEnd, pasted, false)
+      );
     },
-    [activeDoc, pushUndoSnapshot, runBackgroundImageOcr, scheduleIdleSave, trackCursor]
+    [commitLocalLines, pushUndoSnapshot, runBackgroundImageOcr, spliceTextIntoLine, trackCursor]
   );
 
-  const handleUndo = useCallback(() => {
-    if (undoStackRef.current.length === 0) return;
-    const prevSnapshot = undoStackRef.current.pop();
-    redoStackRef.current.push(linesRef.current.map((l) => ({ line_id: l.line_id, content: l.content })));
-    setUndoCount(undoStackRef.current.length);
-    setRedoCount(redoStackRef.current.length);
-    dirtyVersionRef.current += 1;
-    setLines(prevSnapshot);
-    setSaveStatus('Unsaved');
-    if (activeDoc) scheduleIdleSave(activeDoc.id);
-  }, [activeDoc, scheduleIdleSave]);
+  const stepHistory = useCallback(
+    (sourceRef, targetRef) => {
+      if (sourceRef.current.length === 0) return;
+      const snapshot = sourceRef.current.pop();
+      targetRef.current.push(snapshotLinesCopy(linesRef.current));
+      setUndoCount(undoStackRef.current.length);
+      setRedoCount(redoStackRef.current.length);
+      commitLocalLines(snapshot);
+    },
+    [commitLocalLines]
+  );
 
-  const handleRedo = useCallback(() => {
-    if (redoStackRef.current.length === 0) return;
-    const nextSnapshot = redoStackRef.current.pop();
-    undoStackRef.current.push(linesRef.current.map((l) => ({ line_id: l.line_id, content: l.content })));
-    setUndoCount(undoStackRef.current.length);
-    setRedoCount(redoStackRef.current.length);
-    dirtyVersionRef.current += 1;
-    setLines(nextSnapshot);
-    setSaveStatus('Unsaved');
-    if (activeDoc) scheduleIdleSave(activeDoc.id);
-  }, [activeDoc, scheduleIdleSave]);
+  const handleUndo = useCallback(() => stepHistory(undoStackRef, redoStackRef), [stepHistory]);
+  const handleRedo = useCallback(() => stepHistory(redoStackRef, undoStackRef), [stepHistory]);
 
   useEffect(() => {
     const onKey = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const k = e.key.toLowerCase();
+      if (k === 'f') {
         e.preventDefault();
         setFindOpen((v) => !v);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      } else if (k === 's') {
         e.preventDefault();
         flushSave();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+      } else if (k === 'z' && !e.shiftKey) {
         e.preventDefault();
         handleUndo();
-      } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) {
+      } else if (k === 'y' || (k === 'z' && e.shiftKey)) {
         e.preventDefault();
         handleRedo();
       }
@@ -501,9 +443,7 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
     if (documents.length <= 1) return;
     await apiRequest(`/api/documents/${docId}`, { method: 'DELETE' });
     const docs = await fetchDocuments();
-    if (docId === activeDoc?.id && docs.length > 0) {
-      await openDocument(docs[0].id);
-    }
+    if (docId === activeDoc?.id && docs.length > 0) await openDocument(docs[0].id);
   };
 
   const handleFindReplace = async (replaceAll = false) => {
@@ -519,11 +459,7 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
         replace_all: true,
       }),
     });
-    setFindInfo({
-      matches: res.match_count,
-      replaced: res.replaced_count,
-      occurrences: res.occurrences || [],
-    });
+    setFindInfo({ matches: res.match_count, replaced: res.replaced_count, occurrences: res.occurrences || [] });
     if (replaceAll && res.lines) {
       setLines(res.lines);
       setSaveStatus('Saved');
@@ -532,13 +468,12 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
 
   const handleDownloadTxt = () => {
     if (!activeDoc) return;
-    const text = linesRef.current.map((l) => l.content).join('\n');
-    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const blob = new Blob([linesRef.current.map((l) => l.content).join('\n')], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${activeDoc.title.replace(/[^\w\s-]/g, '').trim() || 'note'}.txt`;
-    a.click();
+    Object.assign(document.createElement('a'), {
+      href: url,
+      download: `${activeDoc.title.replace(/[^\w\s-]/g, '').trim() || 'note'}.txt`,
+    }).click();
     URL.revokeObjectURL(url);
   };
 
@@ -552,11 +487,8 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
     onLoggedOut();
   };
 
-  const matchedLineSet = useMemo(() => {
-    const s = new Set();
-    (findInfo?.occurrences || []).forEach((o) => s.add(o.line_id));
-    return s;
-  }, [findInfo]);
+  const matchedLineSet = useMemo(() => new Set((findInfo?.occurrences || []).map((o) => o.line_id)), [findInfo]);
+  const isSavedStatus = saveStatus === 'Saved' || saveStatus === 'Data is saved in the database';
 
   return (
     <div className="h-screen flex flex-col bg-[#FAF9F6] text-[#1F2328] overflow-hidden">
@@ -570,14 +502,12 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
           >
             {sidebarOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
           </button>
-
           <div className="flex items-center gap-2">
             <div className="w-7 h-7 rounded-lg bg-[#C85A32] text-white flex items-center justify-center">
               <BookOpen className="w-3.5 h-3.5" />
             </div>
             <span className="font-serif text-lg font-semibold hidden sm:inline">Folio Notepad</span>
           </div>
-
           <span className="text-[#E5E2DC] hidden md:inline">/</span>
           <span className="text-sm font-medium truncate max-w-[200px] hidden md:inline">
             {activeDoc?.title || 'Untitled Note'}
@@ -585,74 +515,18 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
         </div>
 
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={handleUndo}
-            disabled={undoCount === 0}
-            title="Undo (Ctrl+Z)"
-            className="px-2 py-1.5 rounded-lg border border-[#E5E2DC] bg-white hover:bg-[#F3F1EC] text-xs flex items-center gap-1 disabled:opacity-40"
-          >
-            <Undo2 className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">Undo</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleRedo}
-            disabled={redoCount === 0}
-            title="Redo (Ctrl+Y)"
-            className="px-2 py-1.5 rounded-lg border border-[#E5E2DC] bg-white hover:bg-[#F3F1EC] text-xs flex items-center gap-1 disabled:opacity-40"
-          >
-            <Redo2 className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">Redo</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setOcrModalOpen(true)}
-            title="OCR & Screen Snap"
-            className="px-2.5 py-1.5 rounded-lg border border-[#E5E2DC] bg-white hover:bg-[#F3F1EC] text-xs font-medium flex items-center gap-1.5"
-          >
-            <ScanText className="w-3.5 h-3.5 text-[#C85A32]" />
-            <span className="hidden md:inline">OCR / Snap</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setFindOpen((v) => !v)}
-            title="Find & Replace (Ctrl+F)"
-            className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 ${
-              findOpen ? 'bg-[#FFF7F4] border-[#C85A32] text-[#C85A32]' : 'bg-white border-[#E5E2DC] hover:bg-[#F3F1EC]'
-            }`}
-          >
-            <Search className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">Find</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={flushSave}
-            title="Save (Ctrl+S)"
-            className="px-2.5 py-1.5 rounded-lg border border-[#E5E2DC] bg-white hover:bg-[#F3F1EC] text-xs font-medium flex items-center gap-1.5"
-          >
-            <Save className="w-3.5 h-3.5 text-[#2E7D5B]" />
-            <span className="hidden md:inline">Save</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleDownloadTxt}
-            title="Download as .txt"
-            className="p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg border border-[#E5E2DC] bg-white hover:bg-[#F3F1EC] text-xs font-medium flex items-center gap-1.5"
-          >
-            <Download className="w-3.5 h-3.5 text-[#656D76]" />
-            <span className="hidden xl:inline">Export .txt</span>
-          </button>
+          <ToolbarBtn icon={Undo2} label="Undo" labelCls="hidden lg:inline" className="px-2" onClick={handleUndo} disabled={undoCount === 0} title="Undo (Ctrl+Z)" />
+          <ToolbarBtn icon={Redo2} label="Redo" labelCls="hidden lg:inline" className="px-2" onClick={handleRedo} disabled={redoCount === 0} title="Redo (Ctrl+Y)" />
+          <ToolbarBtn icon={ScanText} iconCls="text-[#C85A32]" label="OCR / Snap" onClick={() => setOcrModalOpen(true)} title="OCR & Screen Snap" />
+          <ToolbarBtn icon={Search} label="Find" active={findOpen} onClick={() => setFindOpen((v) => !v)} title="Find & Replace (Ctrl+F)" />
+          <ToolbarBtn icon={Save} iconCls="text-[#2E7D5B]" label="Save" onClick={flushSave} title="Save (Ctrl+S)" />
+          <ToolbarBtn icon={Download} iconCls="text-[#656D76]" label="Export .txt" labelCls="hidden xl:inline" className="p-1.5 sm:px-2.5 sm:py-1.5" onClick={handleDownloadTxt} title="Download as .txt" />
 
           <button
             type="button"
             onClick={() => setAddUserOpen(true)}
-            className="flex items-center gap-2 pl-2 pr-2.5 py-1 rounded-full bg-[#F3F1EC] hover:bg-[#EAE6DD] border border-[#E5E2DC] text-xs ml-1"
             title="Add or switch user"
+            className="flex items-center gap-2 pl-2 pr-2.5 py-1 rounded-full bg-[#F3F1EC] hover:bg-[#EAE6DD] border border-[#E5E2DC] text-xs ml-1"
           >
             <span className="w-5 h-5 rounded-full bg-[#C85A32] text-white text-[10px] font-semibold flex items-center justify-center">
               {user.name.slice(0, 1).toUpperCase()}
@@ -661,12 +535,7 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
             <UserPlus className="w-3.5 h-3.5 text-[#C85A32]" />
           </button>
 
-          <button
-            type="button"
-            onClick={handleLogout}
-            title="Sign out"
-            className="p-1.5 rounded-lg text-[#656D76] hover:text-[#B93822] hover:bg-[#FDF3F1]"
-          >
+          <button type="button" onClick={handleLogout} title="Sign out" className="p-1.5 rounded-lg text-[#656D76] hover:text-[#B93822] hover:bg-[#FDF3F1]">
             <LogOut className="w-4 h-4" />
           </button>
         </div>
@@ -710,16 +579,10 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
                   <div
                     key={doc.id}
                     className={`group flex items-center justify-between gap-1 px-2.5 py-2 rounded-lg text-xs transition-colors ${
-                      isActive
-                        ? 'bg-white text-[#1F2328] font-semibold shadow-sm border border-[#E5E2DC]'
-                        : 'text-[#656D76] hover:text-[#1F2328] hover:bg-[#EAE6DD]/60'
+                      isActive ? 'bg-white text-[#1F2328] font-semibold shadow-sm border border-[#E5E2DC]' : 'text-[#656D76] hover:text-[#1F2328] hover:bg-[#EAE6DD]/60'
                     }`}
                   >
-                    <button
-                      type="button"
-                      onClick={() => openDocument(doc.id)}
-                      className="flex items-center gap-2 min-w-0 flex-1 text-left"
-                    >
+                    <button type="button" onClick={() => openDocument(doc.id)} className="flex items-center gap-2 min-w-0 flex-1 text-left">
                       <FileText className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-[#C85A32]' : ''}`} />
                       <span className="truncate">{doc.title}</span>
                     </button>
@@ -741,18 +604,14 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
         )}
 
         <main
-          className={`flex-1 overflow-y-auto bg-[#FAF9F6] px-3 sm:px-6 py-4 flex flex-col cursor-text transition-colors ${
-            isDraggingImage ? 'bg-[#FFF7F4]' : ''
-          }`}
+          className={`flex-1 overflow-y-auto bg-[#FAF9F6] px-3 sm:px-6 py-4 flex flex-col cursor-text transition-colors ${isDraggingImage ? 'bg-[#FFF7F4]' : ''}`}
           onDragOver={(e) => {
             if (Array.from(e.dataTransfer?.types || []).includes('Files')) {
               e.preventDefault();
               setIsDraggingImage(true);
             }
           }}
-          onDragLeave={(e) => {
-            if (e.currentTarget === e.target) setIsDraggingImage(false);
-          }}
+          onDragLeave={(e) => e.currentTarget === e.target && setIsDraggingImage(false)}
           onDrop={async (e) => {
             setIsDraggingImage(false);
             const imgFile = Array.from(e.dataTransfer?.files || []).find((f) => f.type.startsWith('image/'));
@@ -770,12 +629,7 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
               if (blob) await runBackgroundImageOcr(blob, 'pasted image');
             }
           }}
-          onClick={(e) => {
-            if (e.target === e.currentTarget && linesRef.current.length > 0) {
-              const last = linesRef.current[linesRef.current.length - 1];
-              focusLine(last.line_id, last.content.length, linesRef.current.length);
-            }
-          }}
+          onClick={(e) => e.target === e.currentTarget && focusLastLineEnd()}
         >
           <div className="w-full max-w-6xl mx-auto flex-1 flex flex-col space-y-3">
             {isDraggingImage && (
@@ -783,11 +637,9 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
                 Drop image anywhere on the note to extract and insert text
               </div>
             )}
+
             {findOpen && (
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className="p-3 rounded-xl bg-white border border-[#E5E2DC] shadow-sm space-y-2"
-              >
+              <div onClick={(e) => e.stopPropagation()} className="p-3 rounded-xl bg-white border border-[#E5E2DC] shadow-sm space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <input
                     type="text"
@@ -803,18 +655,10 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
                     placeholder="Replace with..."
                     className="flex-1 min-w-[140px] px-2.5 py-1.5 rounded-lg bg-[#FAF9F6] border border-[#E5E2DC] text-xs"
                   />
-                  <button
-                    type="button"
-                    onClick={() => handleFindReplace(false)}
-                    className="px-3 py-1.5 rounded-lg bg-[#C85A32] text-white text-xs font-medium"
-                  >
+                  <button type="button" onClick={() => handleFindReplace(false)} className="px-3 py-1.5 rounded-lg bg-[#C85A32] text-white text-xs font-medium">
                     Find
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => handleFindReplace(true)}
-                    className="px-3 py-1.5 rounded-lg bg-[#F3F1EC] border border-[#E5E2DC] text-xs font-medium"
-                  >
+                  <button type="button" onClick={() => handleFindReplace(true)} className="px-3 py-1.5 rounded-lg bg-[#F3F1EC] border border-[#E5E2DC] text-xs font-medium">
                     Replace All
                   </button>
                   <button type="button" onClick={() => setFindOpen(false)} className="p-1 text-[#656D76]">
@@ -823,9 +667,7 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
                 </div>
                 {findInfo && (
                   <p className="text-xs text-[#656D76]">
-                    {findInfo.replaced > 0
-                      ? `Replaced ${findInfo.replaced} occurrence(s).`
-                      : `${findInfo.matches} match(es) found.`}
+                    {findInfo.replaced > 0 ? `Replaced ${findInfo.replaced} occurrence(s).` : `${findInfo.matches} match(es) found.`}
                   </p>
                 )}
               </div>
@@ -838,10 +680,7 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
             <div
               onClick={(e) => {
                 e.stopPropagation();
-                if (e.target === e.currentTarget && linesRef.current.length > 0) {
-                  const last = linesRef.current[linesRef.current.length - 1];
-                  focusLine(last.line_id, last.content.length, linesRef.current.length);
-                }
+                if (e.target === e.currentTarget) focusLastLineEnd();
               }}
               className="bg-white border border-[#E5E2DC] rounded-2xl shadow-[0_4px_20px_rgba(31,35,40,0.04)] p-5 sm:p-8 flex-1 min-h-[76vh]"
             >
@@ -868,11 +707,7 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
 
       <footer className="h-8 shrink-0 px-4 bg-[#F3F1EC] border-t border-[#E5E2DC] flex items-center justify-between text-[11px] text-[#656D76]">
         <div className="flex items-center gap-2">
-          <span
-            className={`w-1.5 h-1.5 rounded-full ${
-              saveStatus === 'Saved' || saveStatus === 'Data is saved in the database' ? 'bg-[#2E7D5B]' : 'bg-[#C85A32]'
-            }`}
-          />
+          <span className={`w-1.5 h-1.5 rounded-full ${isSavedStatus ? 'bg-[#2E7D5B]' : 'bg-[#C85A32]'}`} />
           <span>{saveStatus}</span>
         </div>
         <div className="flex items-center gap-4 font-mono">
@@ -900,13 +735,7 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
         </div>
       )}
 
-      <OcrSnapModal
-        open={ocrModalOpen}
-        onClose={() => setOcrModalOpen(false)}
-        activeDocId={activeDoc?.id}
-        editorLines={lines}
-        onInsertText={insertTextAtCursor}
-      />
+      <OcrSnapModal open={ocrModalOpen} onClose={() => setOcrModalOpen(false)} activeDocId={activeDoc?.id} onInsertText={insertTextAtCursor} />
 
       <AddUserModal
         open={addUserOpen}
@@ -915,9 +744,7 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
         onUserSwitched={async (newUser) => {
           setUser(newUser);
           const docs = await fetchDocuments();
-          if (docs.length > 0) {
-            await openDocument(docs[0].id);
-          }
+          if (docs.length > 0) await openDocument(docs[0].id);
         }}
       />
     </div>
