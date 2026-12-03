@@ -19,6 +19,7 @@ import {
 import { apiRequest, clearStoredToken } from '../api/client';
 import { runClientOcr } from '../utils/ocrEngine';
 import AddUserModal from './AddUserModal';
+import { AiSidePanel, AiToolbarStrip, useAiAssistant } from './AiAssist';
 import OcrSnapModal from './OcrSnapModal';
 
 let localSeq = 1000;
@@ -490,6 +491,21 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
   const matchedLineSet = useMemo(() => new Set((findInfo?.occurrences || []).map((o) => o.line_id)), [findInfo]);
   const isSavedStatus = saveStatus === 'Saved' || saveStatus === 'Data is saved in the database';
 
+  const replaceNoteText = useCallback(
+    (newText) => {
+      pushUndoSnapshot(linesRef.current);
+      const next = newText.replace(/\r\n/g, '\n').split('\n').map((txt) => ({ line_id: nextLocalLineId(), content: txt }));
+      commitLocalLines(next.length ? next : [{ line_id: nextLocalLineId(), content: '' }]);
+    },
+    [commitLocalLines, pushUndoSnapshot]
+  );
+
+  const ai = useAiAssistant({
+    getNoteText: () => linesRef.current.map((l) => l.content).join('\n'),
+    onInsertText: insertTextAtCursor,
+    onReplaceNote: replaceNoteText,
+  });
+
   return (
     <div className="h-screen flex flex-col bg-[#FAF9F6] text-[#1F2328] overflow-hidden">
       <header className="h-13 shrink-0 px-3 sm:px-4 py-2 bg-white border-b border-[#E5E2DC] flex items-center justify-between gap-2">
@@ -540,6 +556,8 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
           </button>
         </div>
       </header>
+
+      <AiToolbarStrip ai={ai} />
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {sidebarOpen && (
@@ -703,6 +721,8 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
             </div>
           </div>
         </main>
+
+        <AiSidePanel ai={ai} />
       </div>
 
       <footer className="h-8 shrink-0 px-4 bg-[#F3F1EC] border-t border-[#E5E2DC] flex items-center justify-between text-[11px] text-[#656D76]">

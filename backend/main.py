@@ -12,8 +12,11 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+import httpx
 from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from google import genai
+from google.genai import types
 from pydantic import BaseModel, Field
 
 BACKEND_DIR = Path(__file__).resolve().parent
@@ -187,11 +190,14 @@ class DEPQRequest(BaseModel):
 class JosephusRequest(BaseModel):
     step_k: int = 2; participant_ids: Optional[list[str]] = None
 
+class AIAssistRequest(BaseModel):
+    task: str; text: str; tone: str = "professional"; api_key: Optional[str] = None
+
 
 # --- Health & Module Verification ---
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"status": "ok", "storage_mode": db.mode, "users_indexed": auth_email_index.size}
+    return {"status": "ok", "storage_mode": db.mode, "users_indexed": auth_email_index.size, "ai_configured": bool(os.getenv("GEMINI_API_KEY"))}
 
 
 @app.get("/api/meta/modules")
@@ -723,3 +729,64 @@ def delete_image(image_id: str, authorization: Optional[str] = Header(default=No
     if not db.delete_image(image_id):
         raise HTTPException(status_code=404, detail="Image not found")
     return {"deleted": True, "id": image_id}
+
+
+# --- AI Writing Assistant (6 features via single endpoint) ---
+AI_PROMPTS = {
+    "grammar": "Fix all spelling and grammatical mistakes. Return only the corrected text.",
+    "summarize": "Summarize the text concisely while preserving key points.",
+    "rewrite": "Rewrite the text in a {tone} tone. Return only the rewritten text.",
+    "generate": "Write clear, well-structured paragraphs based on this prompt.",
+    "explain": "Explain complex sentences or concepts in simple, easy-to-understand language.",
+    "improve": "Improve readability, flow, and sentence structure. Return only the improved text.",
+}
+
+
+_GENAI_CLIENTS: dict[str, genai.Client] = {}
+
+
+def _run_llm(key: str, instruction: str, text: str) -> str:
+    if key.startswith(("sk-or-", "gsk_", "sk-")):
+        url, model = (
+            ("https://openrouter.ai/api/v1/chat/completions", "openrouter/auto") if key.startswith("sk-or-") else
+            ("https://api.groq.com/openai/v1/chat/completions", "llama-3.3-70b-versatile") if key.startswith("gsk_") else
+            ("https://api.openai.com/v1/chat/completions", "gpt-4o-mini")
+        )
+        r = httpx.post(url, headers={"Authorization": f"Bearer {key}"}, json={"model": model, "messages": [{"role": "system", "content": instruction}, {"role": "user", "content": text}]}, timeout=45.0)
+        r.raise_for_status()
+        return r.json()["choices"][0]["message"]["content"]
+
+    client = _GENAI_CLIENTS.setdefault(key, genai.Client(api_key=key, http_options={"timeout": 45000}))
+    last_err = None
+    for m in ("gemini-3.5-flash-lite", "gemini-4-hydrogen"):
+        for fn in (
+            lambda: client.models.generate_content(model=m, contents=text, config=types.GenerateContentConfig(system_instruction=instruction)).text,
+            lambda: client.interactions.create(model=m, input=text, system_instruction=instruction, store=False).output_text,
+        ):
+            try:
+                out = fn()
+                if out:
+                    return out
+            except Exception as exc:
+                last_err = exc
+                if "API_KEY_INVALID" in str(exc) or "401" in str(exc):
+                    raise exc
+    raise last_err or RuntimeError("Empty AI response")
+
+
+@app.post("/api/ai/assist")
+def ai_assist(req: AIAssistRequest, authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    _require_user(authorization)
+    if req.task not in AI_PROMPTS:
+        raise HTTPException(status_code=400, detail="Unsupported AI task")
+    if not req.text.strip():
+        raise HTTPException(status_code=400, detail="Please enter text or a prompt first")
+    key = (req.api_key or os.getenv("GEMINI_API_KEY") or os.getenv("OPENAI_API_KEY") or os.getenv("GROQ_API_KEY") or "").strip()
+    if not key:
+        raise HTTPException(status_code=400, detail="Missing API key. Set GEMINI_API_KEY in backend/.env or paste your key in the AI panel.")
+    try:
+        return {"task": req.task, "result": _run_llm(key, AI_PROMPTS[req.task].format(tone=req.tone), req.text.strip())}
+    except Exception as exc:
+        print("AI_ASSIST_ERROR:", repr(exc), flush=True)
+        msg = "API key is invalid. Please paste a valid Gemini (AIza...), Groq (gsk_...), OpenAI (sk-...), or OpenRouter key." if "API_KEY_INVALID" in str(exc) else f"AI request failed: {exc}"
+        raise HTTPException(status_code=400 if "API_KEY_INVALID" in str(exc) else 502, detail=msg)

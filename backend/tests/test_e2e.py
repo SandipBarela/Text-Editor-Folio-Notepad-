@@ -230,6 +230,12 @@ def run_all_checks() -> None:
         gone_img = client.get(f"/api/images/{img_id}")
         assert gone_img.status_code == 404
 
+        # 7. AI Assistant endpoint validation (supports 6 writing tasks)
+        bad_ai = client.post("/api/ai/assist", headers=headers, json={"task": "unknown", "text": "hello"})
+        assert bad_ai.status_code == 400
+        empty_ai = client.post("/api/ai/assist", headers=headers, json={"task": "grammar", "text": "   "})
+        assert empty_ai.status_code == 400
+
         print("ALL E2E CHECKS PASSED SUCCESSFULLY!")
     finally:
         if backup_path.exists():
