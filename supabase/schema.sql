@@ -1,118 +1,107 @@
 -- ============================================================================
--- Text Editor System — Supabase (PostgreSQL) Schema
--- Supports authentication, workspaces, hierarchical folders, DLL line snapshots,
--- Undo/Redo & edit history, wikilink knowledge graphs, and DSA benchmarks.
+-- Text Editor System (Folio Notepad) — 4-Table Supabase (PostgreSQL) Schema
+-- Deletes previous schema tables and creates ONLY:
+--   1. users
+--   2. registration
+--   3. user_texts
+--   4. images
 -- ============================================================================
 
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
--- 1. Users table (backed by Member 1 SymbolHashTable lookup in memory + DB)
-CREATE TABLE IF NOT EXISTS users (
+-- Drop previous schema tables if present
+DROP TABLE IF EXISTS
+    benchmark_runs,
+    document_links,
+    edit_history,
+    document_lines,
+    documents,
+    folders,
+    workspaces,
+    user_sessions,
+    images,
+    user_texts,
+    registration,
+    users
+CASCADE;
+
+-- 1. Users (Login accounts & active session tokens)
+CREATE TABLE users (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name TEXT NOT NULL,
     email TEXT UNIQUE NOT NULL,
     phone_number TEXT NOT NULL,
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'editor',
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE INDEX IF NOT EXISTS idx_users_email ON users (email);
-
--- 2. Active sessions table
-CREATE TABLE IF NOT EXISTS user_sessions (
-    token TEXT PRIMARY KEY,
-    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    session_token TEXT,
     remember_me BOOLEAN NOT NULL DEFAULT FALSE,
-    expires_at TIMESTAMPTZ NOT NULL,
+    session_expires_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions (user_id);
+CREATE INDEX idx_users_email ON users (email);
+CREATE INDEX idx_users_session_token ON users (session_token);
 
--- 3. Workspaces
-CREATE TABLE IF NOT EXISTS workspaces (
+-- 2. Registration (Audit/records of every registered user)
+CREATE TABLE registration (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
-    owner_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    email TEXT UNIQUE NOT NULL,
+    phone_number TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    registered_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 4. Hierarchical Folders (Unit 4 Tree)
-CREATE TABLE IF NOT EXISTS folders (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
-    parent_id UUID REFERENCES folders(id) ON DELETE CASCADE,
-    name TEXT NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
+CREATE INDEX idx_registration_email ON registration (email);
 
-CREATE INDEX IF NOT EXISTS idx_folders_workspace ON folders (workspace_id, parent_id);
-
--- 5. Documents (Unit 4 BST, Unit 5 Max-Heap access_count, Unit 2 TabRingCLL)
-CREATE TABLE IF NOT EXISTS documents (
+-- 3. Text of the User (Notes title, plain text content & line snapshots)
+CREATE TABLE user_texts (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
-    folder_id UUID REFERENCES folders(id) ON DELETE SET NULL,
-    owner_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     title TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    lines_json JSONB NOT NULL DEFAULT '[]'::jsonb,
     access_count INTEGER NOT NULL DEFAULT 1,
     word_count INTEGER NOT NULL DEFAULT 0,
     char_count INTEGER NOT NULL DEFAULT 0,
-    is_shared BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_documents_workspace ON documents (workspace_id);
-CREATE INDEX IF NOT EXISTS idx_documents_access ON documents (access_count DESC);
+CREATE INDEX idx_user_texts_user ON user_texts (user_id, updated_at DESC);
 
--- 6. Document Lines (Unit 2 Doubly Linked List persistence)
-CREATE TABLE IF NOT EXISTS document_lines (
+-- 4. Images (Uploaded / OCR & Screen Snap images)
+CREATE TABLE images (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    document_id UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-    line_id TEXT NOT NULL,
-    line_order INTEGER NOT NULL,
-    content TEXT NOT NULL DEFAULT '',
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (document_id, line_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_document_lines_order ON document_lines (document_id, line_order);
-
--- 7. Edit History Log (Unit 3 Undo/Redo Stack audit trail)
-CREATE TABLE IF NOT EXISTS edit_history (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    document_id UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
     user_id UUID REFERENCES users(id) ON DELETE SET NULL,
-    action_type TEXT NOT NULL,
-    payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    text_id UUID REFERENCES user_texts(id) ON DELETE SET NULL,
+    name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    data_base64 TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_edit_history_doc ON edit_history (document_id, created_at DESC);
+CREATE INDEX idx_images_user ON images (user_id, created_at DESC);
 
--- 8. Document Wikilink Graph Edges (Unit 6 Graph: BFS/DFS/MST/Dijkstra)
-CREATE TABLE IF NOT EXISTS document_links (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    source_doc_id UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-    target_doc_id UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-    weight DOUBLE PRECISION NOT NULL DEFAULT 1.0,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (source_doc_id, target_doc_id)
-);
+-- Disable RLS & grant access so sb_publishable_... / anon key works from backend
+ALTER TABLE users DISABLE ROW LEVEL SECURITY;
+ALTER TABLE registration DISABLE ROW LEVEL SECURITY;
+ALTER TABLE user_texts DISABLE ROW LEVEL SECURITY;
+ALTER TABLE images DISABLE ROW LEVEL SECURITY;
 
-CREATE INDEX IF NOT EXISTS idx_document_links_source ON document_links (source_doc_id);
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+GRANT ALL ON TABLE users, registration, user_texts, images TO anon, authenticated, service_role;
 
--- 9. DSA Benchmark Runs (Unit 1-6 empirical performance logs)
-CREATE TABLE IF NOT EXISTS benchmark_runs (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id UUID REFERENCES users(id) ON DELETE SET NULL,
-    module_name TEXT NOT NULL,
-    operation TEXT NOT NULL,
-    input_size INTEGER NOT NULL,
-    elapsed_ms DOUBLE PRECISION NOT NULL,
-    comparisons INTEGER NOT NULL DEFAULT 0,
-    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
+-- 5. Supabase Storage Bucket for Uploaded / OCR Snapped Images
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('images', 'images', TRUE)
+ON CONFLICT (id) DO NOTHING;
+
+DROP POLICY IF EXISTS "Allow public access to images bucket" ON storage.objects;
+CREATE POLICY "Allow public access to images bucket"
+ON storage.objects FOR ALL
+TO anon, authenticated, service_role
+USING (bucket_id = 'images')
+WITH CHECK (bucket_id = 'images');

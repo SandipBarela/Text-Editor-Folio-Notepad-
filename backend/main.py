@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -369,7 +369,8 @@ def login(req: LoginRequest) -> dict[str, Any]:
 def demo_login() -> dict[str, Any]:
     user = auth_email_index.get("demo@editor.dev") or db.get_user_by_email("demo@editor.dev")
     if not user:
-        raise HTTPException(status_code=404, detail="Demo account unavailable")
+        user = db.create_user("Aarav Mehta", "demo@editor.dev", "+1 415 555 0142", "Demo@1234", role="lead_editor")
+        auth_email_index.insert("demo@editor.dev", user)
     session = db.create_session(user["id"], remember_me=False)
     session_token_index.insert(session["token"], user["id"])
     raw_hash, bucket = auth_email_index.polynomial_hash(user["email"])
@@ -438,10 +439,13 @@ def _top_accessed_docs() -> list[dict[str, Any]]:
 
 @app.get("/api/workspace/overview")
 def workspace_overview(authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
-    _require_user(authorization)
+    user = _require_user(authorization)
     ws = db.get_default_workspace()
     folders = db.list_folders()
-    docs = db.list_documents()
+    docs = db.list_documents(user_id=user["id"])
+    if not docs:
+        first_doc = db.create_document("Untitled Note", user["id"], None, [""])
+        docs = [first_doc]
     tree = DocumentTree.build_workspace_tree(ws["name"], folders, docs)
     return {
         "workspace": ws,
@@ -647,7 +651,13 @@ def flush_autosave(doc_id: str, authorization: Optional[str] = Header(default=No
     serialized = dll.serialize_lines()
     db.save_document_lines(doc_id, serialized, dll.stats())
     elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
-    return {"saved": True, "flushed_jobs": flushed, "elapsed_ms": elapsed_ms, "autosave_queue": autosave_queue.snapshot()}
+    return {
+        "saved": True,
+        "storage_mode": db.mode,
+        "flushed_jobs": flushed,
+        "elapsed_ms": elapsed_ms,
+        "autosave_queue": autosave_queue.snapshot(),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -917,3 +927,64 @@ def inspect_graph(
         "kruskals_mst": graph.kruskals_mst(),
         "dijkstra": graph.dijkstra(src, dst),
     }
+
+
+# ---------------------------------------------------------------------------
+# Image Upload, Retrieval & Deletion (OCR & Screen Snap Storage)
+# ---------------------------------------------------------------------------
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+ALLOWED_IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
+
+
+@app.get("/api/images")
+def list_images(authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    user = _require_user(authorization)
+    return {"images": db.list_images(user_id=user["id"])}
+
+
+@app.post("/api/images")
+async def upload_image(
+    file: UploadFile = File(...),
+    document_id: Optional[str] = Form(default=None),
+    authorization: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    user = _require_user(authorization)
+    content_type = (file.content_type or "").lower().split(";")[0].strip()
+    if content_type not in ALLOWED_IMAGE_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported image format. Allowed formats: PNG, JPEG, WEBP, GIF.",
+        )
+
+    raw_bytes = await file.read()
+    if len(raw_bytes) == 0:
+        raise HTTPException(status_code=400, detail="Uploaded image file is empty.")
+    if len(raw_bytes) > MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="Image exceeds the 5MB upload limit.")
+
+    saved = db.save_image(
+        name=file.filename or "snap.png",
+        mime_type=content_type,
+        raw_bytes=raw_bytes,
+        user_id=user["id"],
+        document_id=document_id,
+    )
+    return {"id": saved["id"], "name": saved["name"], "url": saved["url"]}
+
+
+@app.get("/api/images/{image_id}")
+def get_image(image_id: str) -> Response:
+    found = db.get_image(image_id)
+    if not found:
+        raise HTTPException(status_code=404, detail="Image not found")
+    meta, raw_bytes = found
+    return Response(content=raw_bytes, media_type=meta["mime_type"])
+
+
+@app.delete("/api/images/{image_id}")
+def delete_image(image_id: str, authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    _require_user(authorization)
+    deleted = db.delete_image(image_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Image not found")
+    return {"deleted": True, "id": image_id}

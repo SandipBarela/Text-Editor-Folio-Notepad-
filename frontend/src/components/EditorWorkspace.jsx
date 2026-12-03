@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Download,
@@ -9,6 +9,7 @@ import {
   PanelLeftOpen,
   Redo2,
   Save,
+  ScanText,
   Search,
   Trash2,
   Undo2,
@@ -16,16 +17,77 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest, clearStoredToken } from '../api/client';
+import { runClientOcr } from '../utils/ocrEngine';
 import AddUserModal from './AddUserModal';
+import OcrSnapModal from './OcrSnapModal';
+
+let localSeq = 1000;
+function nextLocalLineId() {
+  localSeq += 1;
+  return `ln-loc-${localSeq}`;
+}
+
+function computeStats(lineList) {
+  let words = 0;
+  let chars = 0;
+  for (let i = 0; i < lineList.length; i += 1) {
+    const c = lineList[i].content || '';
+    chars += c.length;
+    const trimmed = c.trim();
+    if (trimmed) {
+      words += trimmed.split(/\s+/).length;
+    }
+  }
+  return { line_count: lineList.length, word_count: words, char_count: chars };
+}
+
+const LineRow = memo(function LineRow({
+  line,
+  idx,
+  isMatched,
+  isOnlyLine,
+  registerRef,
+  onTrackCursor,
+  onChangeLine,
+  onKeyDownLine,
+  onPasteLine,
+}) {
+  return (
+    <div
+      className={`flex items-center gap-3 rounded px-1.5 ${
+        isMatched ? 'bg-[#FFF3CD]/60' : 'hover:bg-[#FAF9F6]'
+      }`}
+    >
+      <span className="w-7 shrink-0 text-right font-mono text-[11px] text-[#B5AFA4] select-none">
+        {idx + 1}
+      </span>
+      <input
+        ref={(el) => registerRef(line.line_id, el)}
+        type="text"
+        value={line.content}
+        onFocus={(e) => onTrackCursor(idx, line.line_id, e.currentTarget)}
+        onClick={(e) => onTrackCursor(idx, line.line_id, e.currentTarget)}
+        onKeyUp={(e) => onTrackCursor(idx, line.line_id, e.currentTarget)}
+        onChange={(e) => onChangeLine(idx, line.line_id, e.target.value, e.target.selectionStart ?? e.target.value.length)}
+        onKeyDown={(e) => onKeyDownLine(e, line, idx)}
+        onPaste={(e) => onPasteLine(e, idx, line.line_id)}
+        placeholder={idx === 0 && isOnlyLine ? 'Start typing your note...' : ''}
+        className="w-full bg-transparent focus:outline-none py-1 font-mono text-[14px] leading-relaxed text-[#1F2328]"
+      />
+    </div>
+  );
+});
 
 export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [addUserOpen, setAddUserOpen] = useState(false);
+  const [ocrModalOpen, setOcrModalOpen] = useState(false);
+  const [isDraggingImage, setIsDraggingImage] = useState(false);
+  const [ocrToast, setOcrToast] = useState(null);
 
   const [documents, setDocuments] = useState([]);
   const [activeDoc, setActiveDoc] = useState(null);
-  const [lines, setLines] = useState([]);
-  const [stats, setStats] = useState({ line_count: 1, word_count: 0, char_count: 0 });
+  const [lines, setLines] = useState([{ line_id: 'ln-0001', content: '' }]);
   const [undoCount, setUndoCount] = useState(0);
   const [redoCount, setRedoCount] = useState(0);
   const [cursorPos, setCursorPos] = useState({ line: 1, col: 1 });
@@ -40,16 +102,38 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
   const [findInfo, setFindInfo] = useState(null);
 
   const lineRefs = useRef({});
-  const updateTimers = useRef({});
+  const idleSaveTimer = useRef(null);
+  const toastTimer = useRef(null);
+  const dirtyVersionRef = useRef(0);
+  const typingSnapshotTimer = useRef(null);
+  const undoStackRef = useRef([]);
+  const redoStackRef = useRef([]);
+  const cursorRef = useRef({ lineIndex: 0, lineId: null, selectionStart: 0, selectionEnd: 0 });
+  const linesRef = useRef(lines);
+  linesRef.current = lines;
 
-  const applyDocPayload = useCallback((payload) => {
-    if (payload.document) setActiveDoc(payload.document);
-    if (payload.lines) setLines(payload.lines);
-    if (payload.stats) setStats(payload.stats);
-    if (payload.undo_redo) {
-      setUndoCount(payload.undo_redo.undo_count || 0);
-      setRedoCount(payload.undo_redo.redo_count || 0);
+  const registerLineRef = useCallback((lineId, el) => {
+    if (el) lineRefs.current[lineId] = el;
+    else delete lineRefs.current[lineId];
+  }, []);
+
+  const stats = useMemo(() => computeStats(lines), [lines]);
+
+  const showToast = useCallback((type, message, durationMs = 3500) => {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    setOcrToast({ type, message });
+    if (durationMs > 0) {
+      toastTimer.current = setTimeout(() => setOcrToast(null), durationMs);
     }
+  }, []);
+
+  const pushUndoSnapshot = useCallback((snapshotLines) => {
+    const copy = snapshotLines.map((l) => ({ line_id: l.line_id, content: l.content }));
+    undoStackRef.current.push(copy);
+    if (undoStackRef.current.length > 150) undoStackRef.current.shift();
+    redoStackRef.current = [];
+    setUndoCount(undoStackRef.current.length);
+    setRedoCount(0);
   }, []);
 
   const fetchDocuments = useCallback(async () => {
@@ -58,17 +142,62 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
     return data.documents || [];
   }, []);
 
-  const openDocument = useCallback(
-    async (docId) => {
+  const syncLinesToBackend = useCallback(
+    async (docId, lineList, showSavedBanner = false) => {
       if (!docId) return;
-      const detail = await apiRequest(`/api/documents/${docId}`);
-      applyDocPayload(detail);
-      setFindInfo(null);
-      setCursorPos({ line: 1, col: 1 });
-      setSaveStatus('Saved');
+      const versionAtStart = dirtyVersionRef.current;
+      const fullContent = lineList.map((l) => l.content).join('\n');
+      await apiRequest(`/api/documents/${docId}/sync-content`, {
+        method: 'POST',
+        body: JSON.stringify({ content: fullContent }),
+      });
+      await apiRequest(`/api/documents/${docId}/save-flush`, { method: 'POST' });
+
+      // Never overwrite local editor lines if user typed again while sync was in flight
+      if (dirtyVersionRef.current === versionAtStart) {
+        setSaveStatus(showSavedBanner ? 'Data is saved in the database' : 'Saved');
+      }
     },
-    [applyDocPayload]
+    []
   );
+
+  const scheduleIdleSave = useCallback(
+    (docId) => {
+      if (idleSaveTimer.current) clearTimeout(idleSaveTimer.current);
+      idleSaveTimer.current = setTimeout(async () => {
+        if (!docId) return;
+        try {
+          await syncLinesToBackend(docId, linesRef.current, false);
+        } catch {
+          setSaveStatus('Unsaved');
+        }
+      }, 1500);
+    },
+    [syncLinesToBackend]
+  );
+
+  const openDocument = useCallback(async (docId) => {
+    if (!docId) return;
+    if (idleSaveTimer.current) clearTimeout(idleSaveTimer.current);
+    const detail = await apiRequest(`/api/documents/${docId}`);
+    const loadedLines =
+      detail.lines && detail.lines.length > 0 ? detail.lines : [{ line_id: 'ln-0001', content: '' }];
+    setActiveDoc(detail.document);
+    setLines(loadedLines);
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    setUndoCount(0);
+    setRedoCount(0);
+    setFindInfo(null);
+    setCursorPos({ line: 1, col: 1 });
+    cursorRef.current = {
+      lineIndex: 0,
+      lineId: loadedLines[0]?.line_id || null,
+      selectionStart: 0,
+      selectionEnd: 0,
+    };
+    setSaveStatus('Saved');
+  }, []);
 
   useEffect(() => {
     (async () => {
@@ -81,124 +210,259 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
         // handled by auth gate
       }
     })();
+    return () => {
+      if (idleSaveTimer.current) clearTimeout(idleSaveTimer.current);
+      if (typingSnapshotTimer.current) clearTimeout(typingSnapshotTimer.current);
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    };
   }, [fetchDocuments, openDocument]);
 
   const flushSave = useCallback(async () => {
     if (!activeDoc) return;
-    try {
-      await apiRequest(`/api/documents/${activeDoc.id}/save-flush`, { method: 'POST' });
-      setSaveStatus('Saved');
-      await fetchDocuments();
-    } catch {
-      setSaveStatus('Unsaved');
-    }
-  }, [activeDoc, fetchDocuments]);
-
-  const handleLineChange = (lineId, newContent, cursorCol, lineNum) => {
-    setLines((prev) => prev.map((l) => (l.line_id === lineId ? { ...l, content: newContent, cursor_col: cursorCol } : l)));
-    setCursorPos({ line: lineNum, col: cursorCol + 1 });
+    if (idleSaveTimer.current) clearTimeout(idleSaveTimer.current);
     setSaveStatus('Saving...');
+    try {
+      await syncLinesToBackend(activeDoc.id, linesRef.current, true);
+      showToast('success', 'Data is saved in the database');
+      fetchDocuments();
+    } catch (err) {
+      setSaveStatus('Save failed');
+      showToast('error', err.message || 'Failed to save data in the database', 4000);
+    }
+  }, [activeDoc, syncLinesToBackend, showToast, fetchDocuments]);
 
-    if (updateTimers.current[lineId]) clearTimeout(updateTimers.current[lineId]);
-    updateTimers.current[lineId] = setTimeout(async () => {
-      if (!activeDoc) return;
-      try {
-        const res = await apiRequest(`/api/documents/${activeDoc.id}/line/update`, {
-          method: 'POST',
-          body: JSON.stringify({ line_id: lineId, content: newContent, cursor_col: cursorCol }),
-        });
-        applyDocPayload(res);
-        await apiRequest(`/api/documents/${activeDoc.id}/save-flush`, { method: 'POST' });
-        setSaveStatus('Saved');
-      } catch {
-        setSaveStatus('Unsaved');
-      }
-    }, 240);
-  };
-
-  const focusLine = (lineId, col = 0, lineNum = 1) => {
+  const focusLine = useCallback((lineId, col = 0, lineNum = 1) => {
     requestAnimationFrame(() => {
       const el = lineRefs.current[lineId];
       if (el) {
         el.focus();
         const clamped = Math.max(0, Math.min(col, el.value.length));
         el.setSelectionRange(clamped, clamped);
+        cursorRef.current = { lineIndex: lineNum - 1, lineId, selectionStart: clamped, selectionEnd: clamped };
         setCursorPos({ line: lineNum, col: clamped + 1 });
       }
     });
-  };
+  }, []);
 
-  const handlePaste = async (e, idx) => {
-    const pasted = e.clipboardData.getData('text');
-    if (!pasted.includes('\n') || !activeDoc) return;
-    e.preventDefault();
-    const before = lines.slice(0, idx).map((l) => l.content);
-    const currentLine = lines[idx];
-    const selStart = e.currentTarget.selectionStart ?? currentLine.content.length;
-    const selEnd = e.currentTarget.selectionEnd ?? selStart;
-    const merged =
-      currentLine.content.slice(0, selStart) + pasted.replace(/\r\n/g, '\n') + currentLine.content.slice(selEnd);
-    const after = lines.slice(idx + 1).map((l) => l.content);
-    const fullText = [...before, merged, ...after].join('\n');
+  const trackCursor = useCallback((idx, lineId, el) => {
+    const start = el?.selectionStart ?? 0;
+    const end = el?.selectionEnd ?? start;
+    cursorRef.current = { lineIndex: idx, lineId, selectionStart: start, selectionEnd: end };
+    setCursorPos((prev) => (prev.line === idx + 1 && prev.col === start + 1 ? prev : { line: idx + 1, col: start + 1 }));
+  }, []);
 
-    const res = await apiRequest(`/api/documents/${activeDoc.id}/sync-content`, {
-      method: 'POST',
-      body: JSON.stringify({ content: fullText }),
-    });
-    applyDocPayload(res);
-    setSaveStatus('Saved');
-  };
+  // Zero-lag synchronous local keystroke handler + debounced background save
+  const handleLineChange = useCallback(
+    (idx, lineId, newContent, cursorCol) => {
+      if (!typingSnapshotTimer.current) {
+        pushUndoSnapshot(linesRef.current);
+      } else {
+        clearTimeout(typingSnapshotTimer.current);
+      }
+      typingSnapshotTimer.current = setTimeout(() => {
+        typingSnapshotTimer.current = null;
+      }, 650);
 
-  const handleLineKeyDown = async (e, line, idx) => {
-    if (!activeDoc) return;
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      const col = e.currentTarget.selectionStart ?? line.content.length;
-      const res = await apiRequest(`/api/documents/${activeDoc.id}/line/split`, {
-        method: 'POST',
-        body: JSON.stringify({ line_id: line.line_id, col }),
+      dirtyVersionRef.current += 1;
+      setLines((prev) => {
+        const next = prev.slice();
+        next[idx] = { ...next[idx], content: newContent };
+        return next;
       });
-      applyDocPayload(res);
-      setSaveStatus('Saved');
-      if (res.split?.new_line_id) focusLine(res.split.new_line_id, 0, idx + 2);
-    } else if (
-      e.key === 'Backspace' &&
-      (e.currentTarget.selectionStart ?? 0) === 0 &&
-      (e.currentTarget.selectionEnd ?? 0) === 0 &&
-      idx > 0
-    ) {
-      e.preventDefault();
-      const res = await apiRequest(`/api/documents/${activeDoc.id}/line/merge`, {
-        method: 'POST',
-        body: JSON.stringify({ line_id: line.line_id }),
-      });
-      applyDocPayload(res);
-      setSaveStatus('Saved');
-      if (res.merge?.target_line_id) focusLine(res.merge.target_line_id, res.merge.join_col, idx);
-    } else if (e.key === 'ArrowUp' && idx > 0) {
-      e.preventDefault();
-      const prevLine = lines[idx - 1];
-      focusLine(prevLine.line_id, e.currentTarget.selectionStart ?? 0, idx);
-    } else if (e.key === 'ArrowDown' && idx < lines.length - 1) {
-      e.preventDefault();
-      const nextLine = lines[idx + 1];
-      focusLine(nextLine.line_id, e.currentTarget.selectionStart ?? 0, idx + 2);
-    }
-  };
+      cursorRef.current = { lineIndex: idx, lineId, selectionStart: cursorCol, selectionEnd: cursorCol };
+      setCursorPos({ line: idx + 1, col: cursorCol + 1 });
+      setSaveStatus('Unsaved');
+      if (activeDoc) scheduleIdleSave(activeDoc.id);
+    },
+    [activeDoc, pushUndoSnapshot, scheduleIdleSave]
+  );
 
-  const handleUndo = useCallback(async () => {
-    if (!activeDoc || undoCount === 0) return;
-    const res = await apiRequest(`/api/documents/${activeDoc.id}/undo`, { method: 'POST' });
-    applyDocPayload(res);
-    setSaveStatus('Saved');
-  }, [activeDoc, undoCount, applyDocPayload]);
+  // Instant optimistic Enter split, Backspace merge, and Arrow navigation
+  const handleLineKeyDown = useCallback(
+    (e, line, idx) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const col = e.currentTarget.selectionStart ?? line.content.length;
+        const current = linesRef.current;
+        pushUndoSnapshot(current);
 
-  const handleRedo = useCallback(async () => {
-    if (!activeDoc || redoCount === 0) return;
-    const res = await apiRequest(`/api/documents/${activeDoc.id}/redo`, { method: 'POST' });
-    applyDocPayload(res);
-    setSaveStatus('Saved');
-  }, [activeDoc, redoCount, applyDocPayload]);
+        const leftText = line.content.slice(0, col);
+        const rightText = line.content.slice(col);
+        const newId = nextLocalLineId();
+        const nextLines = [
+          ...current.slice(0, idx),
+          { ...line, content: leftText },
+          { line_id: newId, content: rightText },
+          ...current.slice(idx + 1),
+        ];
+
+        dirtyVersionRef.current += 1;
+        setLines(nextLines);
+        setSaveStatus('Unsaved');
+        focusLine(newId, 0, idx + 2);
+        if (activeDoc) scheduleIdleSave(activeDoc.id);
+      } else if (
+        e.key === 'Backspace' &&
+        (e.currentTarget.selectionStart ?? 0) === 0 &&
+        (e.currentTarget.selectionEnd ?? 0) === 0 &&
+        idx > 0
+      ) {
+        e.preventDefault();
+        const current = linesRef.current;
+        pushUndoSnapshot(current);
+
+        const prevLine = current[idx - 1];
+        const joinCol = prevLine.content.length;
+        const mergedContent = prevLine.content + line.content;
+        const nextLines = [
+          ...current.slice(0, idx - 1),
+          { ...prevLine, content: mergedContent },
+          ...current.slice(idx + 1),
+        ];
+
+        dirtyVersionRef.current += 1;
+        setLines(nextLines);
+        setSaveStatus('Unsaved');
+        focusLine(prevLine.line_id, joinCol, idx);
+        if (activeDoc) scheduleIdleSave(activeDoc.id);
+      } else if (e.key === 'ArrowUp' && idx > 0) {
+        e.preventDefault();
+        const prevLine = linesRef.current[idx - 1];
+        focusLine(prevLine.line_id, e.currentTarget.selectionStart ?? 0, idx);
+      } else if (e.key === 'ArrowDown' && idx < linesRef.current.length - 1) {
+        e.preventDefault();
+        const nextLine = linesRef.current[idx + 1];
+        focusLine(nextLine.line_id, e.currentTarget.selectionStart ?? 0, idx + 2);
+      }
+    },
+    [activeDoc, focusLine, pushUndoSnapshot, scheduleIdleSave]
+  );
+
+  const insertTextAtCursor = useCallback(
+    async (rawInserted) => {
+      if (!activeDoc || !rawInserted) return;
+      const currentLines = linesRef.current;
+      if (currentLines.length === 0) return;
+
+      pushUndoSnapshot(currentLines);
+      let targetIdx = currentLines.findIndex((l) => l.line_id === cursorRef.current.lineId);
+      if (targetIdx === -1) {
+        targetIdx = Math.max(0, Math.min(cursorRef.current.lineIndex, currentLines.length - 1));
+      }
+
+      const targetLine = currentLines[targetIdx];
+      const text = targetLine.content || '';
+      const selStart = Math.max(0, Math.min(cursorRef.current.selectionStart ?? text.length, text.length));
+      const selEnd = Math.max(selStart, Math.min(cursorRef.current.selectionEnd ?? selStart, text.length));
+
+      const beforePart = text.slice(0, selStart);
+      const afterPart = text.slice(selEnd);
+      const normalized = rawInserted.replace(/\r\n/g, '\n');
+
+      let insertion = normalized;
+      if (normalized.includes('\n')) {
+        if (beforePart.length > 0 && !beforePart.endsWith('\n')) insertion = `\n${insertion}`;
+        if (afterPart.length > 0 && !afterPart.startsWith('\n')) insertion = `${insertion}\n`;
+      }
+
+      const combinedLines = `${beforePart}${insertion}${afterPart}`.split('\n').map((txt, offset) =>
+        offset === 0 ? { ...targetLine, content: txt } : { line_id: nextLocalLineId(), content: txt }
+      );
+      const nextLines = [
+        ...currentLines.slice(0, targetIdx),
+        ...combinedLines,
+        ...currentLines.slice(targetIdx + 1),
+      ];
+
+      dirtyVersionRef.current += 1;
+      setLines(nextLines);
+      setSaveStatus('Unsaved');
+      scheduleIdleSave(activeDoc.id);
+    },
+    [activeDoc, pushUndoSnapshot, scheduleIdleSave]
+  );
+
+  const runBackgroundImageOcr = useCallback(
+    async (imageBlob, sourceLabel = 'image') => {
+      showToast('info', `Extracting text from ${sourceLabel}...`, 0);
+      try {
+        const res = await runClientOcr(imageBlob, ({ status, progress }) => {
+          showToast('info', `${status} (${progress}%)`, 0);
+        });
+        const textToInsert = res.cleanedText || res.rawText;
+        if (!textToInsert) {
+          showToast('warn', 'No readable text detected in image.');
+        } else {
+          await insertTextAtCursor(textToInsert);
+          showToast('success', 'Extracted text inserted at cursor.');
+        }
+      } catch (err) {
+        showToast('error', err.message || 'OCR failed for image.');
+      }
+    },
+    [insertTextAtCursor, showToast]
+  );
+
+  const handlePasteLine = useCallback(
+    async (e, idx, lineId) => {
+      const items = Array.from(e.clipboardData?.items || []);
+      const imageItem = items.find((it) => it.type.startsWith('image/'));
+      if (imageItem) {
+        e.preventDefault();
+        trackCursor(idx, lineId, e.currentTarget);
+        const blob = imageItem.getAsFile();
+        if (blob) await runBackgroundImageOcr(blob, 'pasted image');
+        return;
+      }
+
+      const pasted = e.clipboardData.getData('text');
+      if (!pasted.includes('\n')) return;
+      e.preventDefault();
+      const currentLines = linesRef.current;
+      pushUndoSnapshot(currentLines);
+      const currentLine = currentLines[idx];
+      const selStart = e.currentTarget.selectionStart ?? currentLine.content.length;
+      const selEnd = e.currentTarget.selectionEnd ?? selStart;
+      const splitMerged = (
+        currentLine.content.slice(0, selStart) +
+        pasted.replace(/\r\n/g, '\n') +
+        currentLine.content.slice(selEnd)
+      )
+        .split('\n')
+        .map((txt, offset) => (offset === 0 ? { ...currentLine, content: txt } : { line_id: nextLocalLineId(), content: txt }));
+
+      const nextLines = [...currentLines.slice(0, idx), ...splitMerged, ...currentLines.slice(idx + 1)];
+      dirtyVersionRef.current += 1;
+      setLines(nextLines);
+      setSaveStatus('Unsaved');
+      if (activeDoc) scheduleIdleSave(activeDoc.id);
+    },
+    [activeDoc, pushUndoSnapshot, runBackgroundImageOcr, scheduleIdleSave, trackCursor]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (undoStackRef.current.length === 0) return;
+    const prevSnapshot = undoStackRef.current.pop();
+    redoStackRef.current.push(linesRef.current.map((l) => ({ line_id: l.line_id, content: l.content })));
+    setUndoCount(undoStackRef.current.length);
+    setRedoCount(redoStackRef.current.length);
+    dirtyVersionRef.current += 1;
+    setLines(prevSnapshot);
+    setSaveStatus('Unsaved');
+    if (activeDoc) scheduleIdleSave(activeDoc.id);
+  }, [activeDoc, scheduleIdleSave]);
+
+  const handleRedo = useCallback(() => {
+    if (redoStackRef.current.length === 0) return;
+    const nextSnapshot = redoStackRef.current.pop();
+    undoStackRef.current.push(linesRef.current.map((l) => ({ line_id: l.line_id, content: l.content })));
+    setUndoCount(undoStackRef.current.length);
+    setRedoCount(redoStackRef.current.length);
+    dirtyVersionRef.current += 1;
+    setLines(nextSnapshot);
+    setSaveStatus('Unsaved');
+    if (activeDoc) scheduleIdleSave(activeDoc.id);
+  }, [activeDoc, scheduleIdleSave]);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -244,6 +508,8 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
 
   const handleFindReplace = async (replaceAll = false) => {
     if (!activeDoc || !findPattern) return;
+    if (replaceAll) pushUndoSnapshot(linesRef.current);
+    await syncLinesToBackend(activeDoc.id, linesRef.current, false);
     const res = await apiRequest('/api/dsa/kmp', {
       method: 'POST',
       body: JSON.stringify({
@@ -259,14 +525,14 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
       occurrences: res.occurrences || [],
     });
     if (replaceAll && res.lines) {
-      applyDocPayload(res);
+      setLines(res.lines);
       setSaveStatus('Saved');
     }
   };
 
   const handleDownloadTxt = () => {
     if (!activeDoc) return;
-    const text = lines.map((l) => l.content).join('\n');
+    const text = linesRef.current.map((l) => l.content).join('\n');
     const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -294,7 +560,6 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
 
   return (
     <div className="h-screen flex flex-col bg-[#FAF9F6] text-[#1F2328] overflow-hidden">
-      {/* Clean Notepad Header */}
       <header className="h-13 shrink-0 px-3 sm:px-4 py-2 bg-white border-b border-[#E5E2DC] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <button
@@ -339,6 +604,16 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
           >
             <Redo2 className="w-3.5 h-3.5" />
             <span className="hidden lg:inline">Redo</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setOcrModalOpen(true)}
+            title="OCR & Screen Snap"
+            className="px-2.5 py-1.5 rounded-lg border border-[#E5E2DC] bg-white hover:bg-[#F3F1EC] text-xs font-medium flex items-center gap-1.5"
+          >
+            <ScanText className="w-3.5 h-3.5 text-[#C85A32]" />
+            <span className="hidden md:inline">OCR / Snap</span>
           </button>
 
           <button
@@ -397,7 +672,6 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
         </div>
       </header>
 
-      {/* Main Notepad Body */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {sidebarOpen && (
           <aside className="w-60 shrink-0 bg-[#F3F1EC] border-r border-[#E5E2DC] flex flex-col p-3 space-y-3 overflow-y-auto">
@@ -466,17 +740,49 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
           </aside>
         )}
 
-        {/* Pure Notepad Writing Area */}
         <main
-          className="flex-1 overflow-y-auto bg-[#FAF9F6] px-4 sm:px-10 py-6 cursor-text"
+          className={`flex-1 overflow-y-auto bg-[#FAF9F6] px-3 sm:px-6 py-4 flex flex-col cursor-text transition-colors ${
+            isDraggingImage ? 'bg-[#FFF7F4]' : ''
+          }`}
+          onDragOver={(e) => {
+            if (Array.from(e.dataTransfer?.types || []).includes('Files')) {
+              e.preventDefault();
+              setIsDraggingImage(true);
+            }
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget === e.target) setIsDraggingImage(false);
+          }}
+          onDrop={async (e) => {
+            setIsDraggingImage(false);
+            const imgFile = Array.from(e.dataTransfer?.files || []).find((f) => f.type.startsWith('image/'));
+            if (imgFile) {
+              e.preventDefault();
+              await runBackgroundImageOcr(imgFile, imgFile.name || 'dropped image');
+            }
+          }}
+          onPaste={async (e) => {
+            if (e.target.tagName === 'INPUT') return;
+            const imageItem = Array.from(e.clipboardData?.items || []).find((it) => it.type.startsWith('image/'));
+            if (imageItem) {
+              e.preventDefault();
+              const blob = imageItem.getAsFile();
+              if (blob) await runBackgroundImageOcr(blob, 'pasted image');
+            }
+          }}
           onClick={(e) => {
-            if (e.target === e.currentTarget && lines.length > 0) {
-              const last = lines[lines.length - 1];
-              focusLine(last.line_id, last.content.length, lines.length);
+            if (e.target === e.currentTarget && linesRef.current.length > 0) {
+              const last = linesRef.current[linesRef.current.length - 1];
+              focusLine(last.line_id, last.content.length, linesRef.current.length);
             }
           }}
         >
-          <div className="max-w-3xl mx-auto space-y-4">
+          <div className="w-full max-w-6xl mx-auto flex-1 flex flex-col space-y-3">
+            {isDraggingImage && (
+              <div className="p-3 rounded-xl border-2 border-dashed border-[#C85A32] bg-white text-center text-xs font-medium text-[#C85A32]">
+                Drop image anywhere on the note to extract and insert text
+              </div>
+            )}
             {findOpen && (
               <div
                 onClick={(e) => e.stopPropagation()}
@@ -530,51 +836,43 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
             </h1>
 
             <div
-              onClick={(e) => e.stopPropagation()}
-              className="bg-white border border-[#E5E2DC] rounded-2xl shadow-[0_4px_20px_rgba(31,35,40,0.04)] p-4 sm:p-7 min-h-[62vh]"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (e.target === e.currentTarget && linesRef.current.length > 0) {
+                  const last = linesRef.current[linesRef.current.length - 1];
+                  focusLine(last.line_id, last.content.length, linesRef.current.length);
+                }
+              }}
+              className="bg-white border border-[#E5E2DC] rounded-2xl shadow-[0_4px_20px_rgba(31,35,40,0.04)] p-5 sm:p-8 flex-1 min-h-[76vh]"
             >
               <div className="space-y-0.5">
-                {lines.map((line, idx) => {
-                  const isMatched = matchedLineSet.has(line.line_id);
-                  return (
-                    <div
-                      key={line.line_id}
-                      className={`flex items-center gap-3 rounded px-1.5 ${
-                        isMatched ? 'bg-[#FFF3CD]/60' : 'hover:bg-[#FAF9F6]'
-                      }`}
-                    >
-                      <span className="w-7 shrink-0 text-right font-mono text-[11px] text-[#B5AFA4] select-none">
-                        {idx + 1}
-                      </span>
-                      <input
-                        ref={(el) => {
-                          if (el) lineRefs.current[line.line_id] = el;
-                        }}
-                        type="text"
-                        value={line.content}
-                        onFocus={(e) => setCursorPos({ line: idx + 1, col: (e.target.selectionStart ?? 0) + 1 })}
-                        onClick={(e) => setCursorPos({ line: idx + 1, col: (e.currentTarget.selectionStart ?? 0) + 1 })}
-                        onChange={(e) =>
-                          handleLineChange(line.line_id, e.target.value, e.target.selectionStart ?? e.target.value.length, idx + 1)
-                        }
-                        onKeyDown={(e) => handleLineKeyDown(e, line, idx)}
-                        onPaste={(e) => handlePaste(e, idx)}
-                        placeholder={idx === 0 && lines.length === 1 ? 'Start typing your note...' : ''}
-                        className="w-full bg-transparent focus:outline-none py-1 font-mono text-[14px] leading-relaxed text-[#1F2328]"
-                      />
-                    </div>
-                  );
-                })}
+                {lines.map((line, idx) => (
+                  <LineRow
+                    key={line.line_id}
+                    line={line}
+                    idx={idx}
+                    isMatched={matchedLineSet.has(line.line_id)}
+                    isOnlyLine={lines.length === 1}
+                    registerRef={registerLineRef}
+                    onTrackCursor={trackCursor}
+                    onChangeLine={handleLineChange}
+                    onKeyDownLine={handleLineKeyDown}
+                    onPasteLine={handlePasteLine}
+                  />
+                ))}
               </div>
             </div>
           </div>
         </main>
       </div>
 
-      {/* Classic Notepad Bottom Status Bar */}
       <footer className="h-8 shrink-0 px-4 bg-[#F3F1EC] border-t border-[#E5E2DC] flex items-center justify-between text-[11px] text-[#656D76]">
         <div className="flex items-center gap-2">
-          <span className={`w-1.5 h-1.5 rounded-full ${saveStatus === 'Saved' ? 'bg-[#2E7D5B]' : 'bg-[#C85A32]'}`} />
+          <span
+            className={`w-1.5 h-1.5 rounded-full ${
+              saveStatus === 'Saved' || saveStatus === 'Data is saved in the database' ? 'bg-[#2E7D5B]' : 'bg-[#C85A32]'
+            }`}
+          />
           <span>{saveStatus}</span>
         </div>
         <div className="flex items-center gap-4 font-mono">
@@ -587,13 +885,39 @@ export default function EditorWorkspace({ user, setUser, onLoggedOut }) {
         </div>
       </footer>
 
+      {ocrToast && (
+        <div
+          role="status"
+          className={`fixed bottom-11 right-4 z-50 px-3.5 py-2 rounded-xl border shadow-lg text-xs font-medium ${
+            ocrToast.type === 'error'
+              ? 'bg-[#FDF3F1] border-[#B93822]/40 text-[#9B2915]'
+              : ocrToast.type === 'success'
+              ? 'bg-[#EFF8F3] border-[#2E7D5B]/40 text-[#2E7D5B]'
+              : 'bg-white border-[#E5E2DC] text-[#1F2328]'
+          }`}
+        >
+          {ocrToast.message}
+        </div>
+      )}
+
+      <OcrSnapModal
+        open={ocrModalOpen}
+        onClose={() => setOcrModalOpen(false)}
+        activeDocId={activeDoc?.id}
+        editorLines={lines}
+        onInsertText={insertTextAtCursor}
+      />
+
       <AddUserModal
         open={addUserOpen}
         onClose={() => setAddUserOpen(false)}
         currentUser={user}
-        onUserSwitched={(newUser) => {
+        onUserSwitched={async (newUser) => {
           setUser(newUser);
-          fetchDocuments();
+          const docs = await fetchDocuments();
+          if (docs.length > 0) {
+            await openDocument(docs[0].id);
+          }
         }}
       />
     </div>

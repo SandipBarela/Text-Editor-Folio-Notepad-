@@ -3,7 +3,7 @@ __pycache__/
 .venv/
 .env
 backend/.env
-backend/data/local_store.json
+backend/data/
 frontend/node_modules/
 frontend/dist/
 frontend/.env

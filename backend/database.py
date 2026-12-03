@@ -1,12 +1,13 @@
 """
-Persistence layer for the Text Editor System.
-Connects to Supabase (PostgreSQL) when SUPABASE_URL and SUPABASE_KEY are
-configured, and gracefully falls back to a seeded local JSON datastore for
-zero-config offline execution.
+Persistence layer for the Text Editor System (Folio Notepad).
+Uses ONLY the 4 Supabase tables (`users`, `registration`, `user_texts`, `images`)
+when SUPABASE_URL and SUPABASE_KEY are configured and tables are reachable,
+with graceful local JSON fallback for offline execution.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -19,6 +20,7 @@ from typing import Any, Optional
 
 from dotenv import load_dotenv
 
+load_dotenv(Path(__file__).resolve().parent / ".env")
 load_dotenv()
 
 try:
@@ -29,6 +31,7 @@ except Exception:  # pragma: no cover
 
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
+IMAGES_DIR = DATA_DIR / "images"
 LOCAL_STORE_PATH = DATA_DIR / "local_store.json"
 
 
@@ -51,34 +54,83 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _to_doc_dict(row: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a `user_texts` row into the editor document shape."""
+    return {
+        "id": row["id"],
+        "workspace_id": "default-workspace",
+        "folder_id": None,
+        "owner_id": row["user_id"],
+        "title": row["title"],
+        "access_count": row.get("access_count", 1),
+        "word_count": row.get("word_count", 0),
+        "char_count": row.get("char_count", 0),
+        "is_shared": False,
+        "created_at": row.get("created_at", _now_iso()),
+        "updated_at": row.get("updated_at", _now_iso()),
+    }
+
+
 class DatabaseManager:
-    """Unified Supabase + Local JSON persistence manager."""
+    """Unified 4-table Supabase (`users`, `registration`, `user_texts`, `images`) + Local JSON store."""
 
     def __init__(self) -> None:
         self.supabase_url = os.getenv("SUPABASE_URL", "").strip()
         self.supabase_key = os.getenv("SUPABASE_KEY", "").strip()
         self.client: Optional[Client] = None
         self.mode: str = "local_json"
+        self.last_supabase_error: Optional[str] = None
 
         is_real_url = self.supabase_url.startswith("https://") and "your-project" not in self.supabase_url
         is_real_key = bool(self.supabase_key) and "your-supabase" not in self.supabase_key
         if create_client and is_real_url and is_real_key:
             try:
                 self.client = create_client(self.supabase_url, self.supabase_key)
-                # Lightweight connectivity check
                 self.client.table("users").select("id").limit(1).execute()
+                self.client.table("registration").select("id").limit(1).execute()
+                self.client.table("user_texts").select("id").limit(1).execute()
+                self.client.table("images").select("id").limit(1).execute()
                 self.mode = "supabase"
-            except Exception:
+            except Exception as exc:
+                self.last_supabase_error = str(exc)
                 self.client = None
                 self.mode = "local_json"
 
         DATA_DIR.mkdir(parents=True, exist_ok=True)
+        IMAGES_DIR.mkdir(parents=True, exist_ok=True)
         self._store = self._load_or_seed_local()
+        self._store.setdefault("registration", [])
+        self._store.setdefault("user_texts", [])
+        self._store.setdefault("images", [])
+        self._edit_history_mem: list[dict[str, Any]] = []
+        self._benchmarks_mem: list[dict[str, Any]] = []
 
     def _load_or_seed_local(self) -> dict[str, Any]:
         if LOCAL_STORE_PATH.exists():
             try:
-                return json.loads(LOCAL_STORE_PATH.read_text(encoding="utf-8"))
+                data = json.loads(LOCAL_STORE_PATH.read_text(encoding="utf-8"))
+                # Migrate legacy local store shape if needed
+                if "documents" in data and "user_texts" not in data:
+                    lines_by_doc: dict[str, list[dict[str, Any]]] = {}
+                    for ln in data.get("document_lines", []):
+                        lines_by_doc.setdefault(ln["document_id"], []).append(ln)
+                    texts = []
+                    for doc in data.get("documents", []):
+                        dlines = sorted(lines_by_doc.get(doc["id"], []), key=lambda x: x.get("line_order", 0))
+                        texts.append({
+                            "id": doc["id"],
+                            "user_id": doc["owner_id"],
+                            "title": doc["title"],
+                            "content": "\n".join(l.get("content", "") for l in dlines),
+                            "lines_json": dlines,
+                            "access_count": doc.get("access_count", 1),
+                            "word_count": doc.get("word_count", 0),
+                            "char_count": doc.get("char_count", 0),
+                            "created_at": doc.get("created_at", _now_iso()),
+                            "updated_at": doc.get("updated_at", _now_iso()),
+                        })
+                    data["user_texts"] = texts
+                return data
             except Exception:
                 pass
         seeded = self._build_seed_data()
@@ -91,115 +143,60 @@ class DatabaseManager:
 
     def _build_seed_data(self) -> dict[str, Any]:
         demo_id = str(uuid.uuid4())
-        maya_id = str(uuid.uuid4())
-        liam_id = str(uuid.uuid4())
-        ws_id = str(uuid.uuid4())
-        f_arch = str(uuid.uuid4())
-        f_dsa = str(uuid.uuid4())
         now = _now_iso()
-
+        pw_hash = hash_password("Demo@1234")
         users = [
             {
                 "id": demo_id,
                 "name": "Aarav Mehta",
                 "email": "demo@editor.dev",
                 "phone_number": "+1 415 555 0142",
-                "password_hash": hash_password("Demo@1234"),
+                "password_hash": pw_hash,
                 "role": "lead_editor",
+                "session_token": None,
+                "remember_me": False,
+                "session_expires_at": None,
                 "created_at": now,
-            },
-            {
-                "id": maya_id,
-                "name": "Maya Lin",
-                "email": "maya@editor.dev",
-                "phone_number": "+1 415 555 0188",
-                "password_hash": hash_password("Maya@1234"),
-                "role": "reviewer",
-                "created_at": now,
-            },
-            {
-                "id": liam_id,
-                "name": "Liam Patel",
-                "email": "liam@editor.dev",
-                "phone_number": "+1 415 555 0195",
-                "password_hash": hash_password("Liam@1234"),
-                "role": "collaborator",
-                "created_at": now,
-            },
+            }
         ]
-
-        docs_seed = [
-            ("Untitled Note", f_arch, 1, [""]),
+        registration = [
+            {
+                "id": str(uuid.uuid4()),
+                "user_id": demo_id,
+                "name": "Aarav Mehta",
+                "email": "demo@editor.dev",
+                "phone_number": "+1 415 555 0142",
+                "password_hash": pw_hash,
+                "registered_at": now,
+            }
         ]
-
-        documents: list[dict[str, Any]] = []
-        document_lines: list[dict[str, Any]] = []
-        title_to_id: dict[str, str] = {}
-
-        for title, folder_id, accesses, lines in docs_seed:
-            doc_id = str(uuid.uuid4())
-            title_to_id[title.lower()] = doc_id
-            full_text = "\n".join(lines)
-            documents.append({
-                "id": doc_id,
-                "workspace_id": ws_id,
-                "folder_id": folder_id,
-                "owner_id": demo_id,
-                "title": title,
-                "access_count": accesses,
-                "word_count": len(full_text.split()),
-                "char_count": len(full_text),
-                "is_shared": True,
+        note_id = str(uuid.uuid4())
+        user_texts = [
+            {
+                "id": note_id,
+                "user_id": demo_id,
+                "title": "Untitled Note",
+                "content": "",
+                "lines_json": [{"line_id": "ln-0001", "line_order": 0, "content": ""}],
+                "access_count": 1,
+                "word_count": 0,
+                "char_count": 0,
                 "created_at": now,
                 "updated_at": now,
-            })
-            for order_idx, content in enumerate(lines):
-                document_lines.append({
-                    "id": str(uuid.uuid4()),
-                    "document_id": doc_id,
-                    "line_id": f"ln-{order_idx + 1:04d}",
-                    "line_order": order_idx,
-                    "content": content,
-                    "updated_at": now,
-                })
-
-        # Extract initial wikilinks
-        links: list[dict[str, Any]] = []
-        seen_pairs: set[tuple[str, str]] = set()
-        for doc in documents:
-            doc_lines = [l["content"] for l in document_lines if l["document_id"] == doc["id"]]
-            for match in re.findall(r"\[\[([^\]]+)\]\]", "\n".join(doc_lines)):
-                target_id = title_to_id.get(match.strip().lower())
-                if target_id and target_id != doc["id"] and (doc["id"], target_id) not in seen_pairs:
-                    seen_pairs.add((doc["id"], target_id))
-                    links.append({
-                        "id": str(uuid.uuid4()),
-                        "source_doc_id": doc["id"],
-                        "target_doc_id": target_id,
-                        "weight": round(1.0 + (len(match) % 4) * 0.5, 1),
-                        "created_at": now,
-                    })
-
+            }
+        ]
         return {
             "users": users,
-            "user_sessions": [],
-            "workspaces": [{"id": ws_id, "name": "Editorial Studio", "owner_id": demo_id, "created_at": now}],
-            "folders": [
-                {"id": f_arch, "workspace_id": ws_id, "parent_id": None, "name": "Editorial Guides", "created_at": now},
-                {"id": f_dsa, "workspace_id": ws_id, "parent_id": None, "name": "DSA Architecture", "created_at": now},
-            ],
-            "documents": documents,
-            "document_lines": document_lines,
-            "edit_history": [],
-            "document_links": links,
-            "benchmark_runs": [],
+            "registration": registration,
+            "user_texts": user_texts,
+            "images": [],
         }
 
-    # --- Users & Sessions ---
+    # --- Users, Registration & Sessions ---
     def get_all_users(self) -> list[dict[str, Any]]:
         if self.mode == "supabase" and self.client:
             res = self.client.table("users").select("*").order("created_at").execute()
-            if res.data:
+            if res.data is not None:
                 return res.data
         return list(self._store["users"])
 
@@ -209,6 +206,7 @@ class DatabaseManager:
             res = self.client.table("users").select("*").eq("email", normalized).limit(1).execute()
             if res.data:
                 return res.data[0]
+            return None
         for u in self._store["users"]:
             if u["email"].lower() == normalized:
                 return u
@@ -219,165 +217,190 @@ class DatabaseManager:
             res = self.client.table("users").select("*").eq("id", user_id).limit(1).execute()
             if res.data:
                 return res.data[0]
+            return None
         for u in self._store["users"]:
             if u["id"] == user_id:
                 return u
         return None
 
     def create_user(self, name: str, email: str, phone_number: str, password: str, role: str = "editor") -> dict[str, Any]:
+        user_id = str(uuid.uuid4())
+        now = _now_iso()
+        pw_hash = hash_password(password)
+        clean_email = email.strip().lower()
         user = {
-            "id": str(uuid.uuid4()),
+            "id": user_id,
             "name": name.strip(),
-            "email": email.strip().lower(),
+            "email": clean_email,
             "phone_number": phone_number.strip(),
-            "password_hash": hash_password(password),
+            "password_hash": pw_hash,
             "role": role,
-            "created_at": _now_iso(),
+            "session_token": None,
+            "remember_me": False,
+            "session_expires_at": None,
+            "created_at": now,
+        }
+        reg_row = {
+            "id": str(uuid.uuid4()),
+            "user_id": user_id,
+            "name": name.strip(),
+            "email": clean_email,
+            "phone_number": phone_number.strip(),
+            "password_hash": pw_hash,
+            "registered_at": now,
         }
         if self.mode == "supabase" and self.client:
             self.client.table("users").insert(user).execute()
-        self._store["users"].append(user)
-        self._save_local()
+            self.client.table("registration").insert(reg_row).execute()
+        else:
+            self._store["users"].append(user)
+            self._store["registration"].append(reg_row)
+            self._save_local()
         return user
 
     def create_session(self, user_id: str, remember_me: bool = False) -> dict[str, Any]:
         days = 30 if remember_me else 2
-        session = {
-            "token": secrets.token_urlsafe(32),
-            "user_id": user_id,
-            "remember_me": remember_me,
-            "expires_at": (datetime.now(timezone.utc) + timedelta(days=days)).isoformat(),
-            "created_at": _now_iso(),
-        }
+        token = secrets.token_urlsafe(32)
+        expires_at = (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
         if self.mode == "supabase" and self.client:
-            self.client.table("user_sessions").insert(session).execute()
-        self._store["user_sessions"].append(session)
-        self._save_local()
-        return session
+            self.client.table("users").update({
+                "session_token": token,
+                "remember_me": remember_me,
+                "session_expires_at": expires_at,
+            }).eq("id", user_id).execute()
+        else:
+            for u in self._store["users"]:
+                if u["id"] == user_id:
+                    u["session_token"] = token
+                    u["remember_me"] = remember_me
+                    u["session_expires_at"] = expires_at
+                    break
+            self._save_local()
+        return {"token": token, "user_id": user_id, "remember_me": remember_me, "expires_at": expires_at}
 
     def get_session(self, token: str) -> Optional[dict[str, Any]]:
         if self.mode == "supabase" and self.client:
-            res = self.client.table("user_sessions").select("*").eq("token", token).limit(1).execute()
+            res = self.client.table("users").select("id, session_token, remember_me, session_expires_at").eq("session_token", token).limit(1).execute()
             if res.data:
-                return res.data[0]
-        for s in self._store["user_sessions"]:
-            if s["token"] == token:
-                return s
+                u = res.data[0]
+                return {"token": u["session_token"], "user_id": u["id"], "remember_me": u.get("remember_me", False)}
+            return None
+        for u in self._store["users"]:
+            if u.get("session_token") == token:
+                return {"token": token, "user_id": u["id"], "remember_me": u.get("remember_me", False)}
         return None
 
     def delete_session(self, token: str) -> None:
         if self.mode == "supabase" and self.client:
-            self.client.table("user_sessions").delete().eq("token", token).execute()
-        self._store["user_sessions"] = [s for s in self._store["user_sessions"] if s["token"] != token]
-        self._save_local()
+            self.client.table("users").update({
+                "session_token": None,
+                "session_expires_at": None,
+            }).eq("session_token", token).execute()
+        else:
+            for u in self._store["users"]:
+                if u.get("session_token") == token:
+                    u["session_token"] = None
+                    u["session_expires_at"] = None
+            self._save_local()
 
-    # --- Workspaces, Folders & Documents ---
+    # --- Workspace / Notes (`user_texts` table) ---
     def get_default_workspace(self) -> dict[str, Any]:
-        if self.mode == "supabase" and self.client:
-            res = self.client.table("workspaces").select("*").limit(1).execute()
-            if res.data:
-                return res.data[0]
-        return self._store["workspaces"][0]
+        return {"id": "default-workspace", "name": "My Notes"}
 
     def list_folders(self) -> list[dict[str, Any]]:
-        if self.mode == "supabase" and self.client:
-            res = self.client.table("folders").select("*").order("created_at").execute()
-            if res.data is not None:
-                return res.data
-        return list(self._store["folders"])
+        return []
 
     def create_folder(self, name: str, parent_id: Optional[str] = None) -> dict[str, Any]:
-        ws = self.get_default_workspace()
-        folder = {
-            "id": str(uuid.uuid4()),
-            "workspace_id": ws["id"],
-            "parent_id": parent_id,
-            "name": name.strip(),
-            "created_at": _now_iso(),
-        }
-        if self.mode == "supabase" and self.client:
-            self.client.table("folders").insert(folder).execute()
-        self._store["folders"].append(folder)
-        self._save_local()
-        return folder
+        return {"id": str(uuid.uuid4()), "workspace_id": "default-workspace", "parent_id": parent_id, "name": name.strip()}
 
-    def list_documents(self) -> list[dict[str, Any]]:
+    def list_documents(self, user_id: Optional[str] = None) -> list[dict[str, Any]]:
         if self.mode == "supabase" and self.client:
-            res = self.client.table("documents").select("*").order("updated_at", desc=True).execute()
-            if res.data is not None:
-                return res.data
-        return list(self._store["documents"])
+            query = self.client.table("user_texts").select("id, user_id, title, access_count, word_count, char_count, created_at, updated_at")
+            if user_id:
+                query = query.eq("user_id", user_id)
+            res = query.order("updated_at", desc=True).execute()
+            return [_to_doc_dict(r) for r in (res.data or [])]
+        rows = self._store["user_texts"]
+        if user_id:
+            rows = [r for r in rows if r["user_id"] == user_id]
+        return [_to_doc_dict(r) for r in rows]
 
     def get_document(self, doc_id: str) -> Optional[dict[str, Any]]:
         if self.mode == "supabase" and self.client:
-            res = self.client.table("documents").select("*").eq("id", doc_id).limit(1).execute()
+            res = self.client.table("user_texts").select("*").eq("id", doc_id).limit(1).execute()
             if res.data:
-                return res.data[0]
-        for d in self._store["documents"]:
-            if d["id"] == doc_id:
-                return d
+                return _to_doc_dict(res.data[0])
+            return None
+        for r in self._store["user_texts"]:
+            if r["id"] == doc_id:
+                return _to_doc_dict(r)
         return None
 
-    def create_document(self, title: str, owner_id: str, folder_id: Optional[str] = None, initial_lines: Optional[list[str]] = None) -> dict[str, Any]:
-        ws = self.get_default_workspace()
+    def create_document(
+        self,
+        title: str,
+        owner_id: str,
+        folder_id: Optional[str] = None,
+        initial_lines: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
         doc_id = str(uuid.uuid4())
-        lines = initial_lines or [f"# {title}", "Start writing here..."]
+        lines = initial_lines if initial_lines is not None else [""]
         full_text = "\n".join(lines)
         now = _now_iso()
-        doc = {
+        lines_json = [
+            {"line_id": f"ln-{i + 1:04d}", "line_order": i, "content": txt}
+            for i, txt in enumerate(lines)
+        ]
+        row = {
             "id": doc_id,
-            "workspace_id": ws["id"],
-            "folder_id": folder_id,
-            "owner_id": owner_id,
+            "user_id": owner_id,
             "title": title.strip(),
+            "content": full_text,
+            "lines_json": lines_json,
             "access_count": 1,
             "word_count": len(full_text.split()),
             "char_count": len(full_text),
-            "is_shared": True,
             "created_at": now,
             "updated_at": now,
         }
-        line_rows = [
-            {
-                "id": str(uuid.uuid4()),
-                "document_id": doc_id,
-                "line_id": f"ln-{i + 1:04d}",
-                "line_order": i,
-                "content": content,
-                "updated_at": now,
-            }
-            for i, content in enumerate(lines)
-        ]
         if self.mode == "supabase" and self.client:
-            self.client.table("documents").insert(doc).execute()
-            self.client.table("document_lines").insert(line_rows).execute()
-        self._store["documents"].append(doc)
-        self._store["document_lines"].extend(line_rows)
-        self._save_local()
-        self.sync_document_links(doc_id, full_text)
-        return doc
+            self.client.table("user_texts").insert(row).execute()
+        else:
+            self._store["user_texts"].append(row)
+            self._save_local()
+        return _to_doc_dict(row)
 
     def delete_document(self, doc_id: str) -> bool:
         if self.mode == "supabase" and self.client:
-            self.client.table("documents").delete().eq("id", doc_id).execute()
-        before = len(self._store["documents"])
-        self._store["documents"] = [d for d in self._store["documents"] if d["id"] != doc_id]
-        self._store["document_lines"] = [l for l in self._store["document_lines"] if l["document_id"] != doc_id]
-        self._store["document_links"] = [lnk for lnk in self._store["document_links"] if lnk["source_doc_id"] != doc_id and lnk["target_doc_id"] != doc_id]
+            res = self.client.table("user_texts").delete().eq("id", doc_id).execute()
+            return bool(res.data)
+        before = len(self._store["user_texts"])
+        self._store["user_texts"] = [r for r in self._store["user_texts"] if r["id"] != doc_id]
         self._save_local()
-        return len(self._store["documents"]) < before
+        return len(self._store["user_texts"]) < before
 
     def get_document_lines(self, doc_id: str) -> list[dict[str, Any]]:
+        row: Optional[dict[str, Any]] = None
         if self.mode == "supabase" and self.client:
-            res = self.client.table("document_lines").select("*").eq("document_id", doc_id).order("line_order").execute()
+            res = self.client.table("user_texts").select("id, content, lines_json").eq("id", doc_id).limit(1).execute()
             if res.data:
-                return res.data
-        lines = [l for l in self._store["document_lines"] if l["document_id"] == doc_id]
-        # Explicit insertion sort by line_order (avoiding list.sort())
+                row = res.data[0]
+        else:
+            for r in self._store["user_texts"]:
+                if r["id"] == doc_id:
+                    row = r
+                    break
+        if not row:
+            return []
+        lines = list(row.get("lines_json") or [])
+        if not lines:
+            raw_lines = (row.get("content") or "").split("\n")
+            lines = [{"line_id": f"ln-{i + 1:04d}", "line_order": i, "content": txt} for i, txt in enumerate(raw_lines)]
+        # Explicit insertion sort by line_order
         for i in range(1, len(lines)):
             key_item = lines[i]
             j = i - 1
-            while j >= 0 and lines[j]["line_order"] > key_item["line_order"]:
+            while j >= 0 and lines[j].get("line_order", 0) > key_item.get("line_order", 0):
                 lines[j + 1] = lines[j]
                 j -= 1
             lines[j + 1] = key_item
@@ -385,36 +408,26 @@ class DatabaseManager:
 
     def save_document_lines(self, doc_id: str, serialized_lines: list[dict[str, Any]], stats: dict[str, int]) -> None:
         now = _now_iso()
-        rows = [
-            {
-                "id": str(uuid.uuid4()),
-                "document_id": doc_id,
-                "line_id": l["line_id"],
-                "line_order": idx,
-                "content": l["content"],
-                "updated_at": now,
-            }
+        lines_json = [
+            {"line_id": l["line_id"], "line_order": idx, "content": l["content"]}
             for idx, l in enumerate(serialized_lines)
         ]
+        full_text = "\n".join(l["content"] for l in serialized_lines)
+        update_payload = {
+            "content": full_text,
+            "lines_json": lines_json,
+            "word_count": stats["word_count"],
+            "char_count": stats["char_count"],
+            "updated_at": now,
+        }
         if self.mode == "supabase" and self.client:
-            self.client.table("document_lines").delete().eq("document_id", doc_id).execute()
-            if rows:
-                self.client.table("document_lines").insert(rows).execute()
-            self.client.table("documents").update({
-                "word_count": stats["word_count"],
-                "char_count": stats["char_count"],
-                "updated_at": now,
-            }).eq("id", doc_id).execute()
-
-        self._store["document_lines"] = [l for l in self._store["document_lines"] if l["document_id"] != doc_id] + rows
-        for d in self._store["documents"]:
-            if d["id"] == doc_id:
-                d["word_count"] = stats["word_count"]
-                d["char_count"] = stats["char_count"]
-                d["updated_at"] = now
-                break
-        self._save_local()
-        self.sync_document_links(doc_id, "\n".join(l["content"] for l in serialized_lines))
+            self.client.table("user_texts").update(update_payload).eq("id", doc_id).execute()
+        else:
+            for r in self._store["user_texts"]:
+                if r["id"] == doc_id:
+                    r.update(update_payload)
+                    break
+            self._save_local()
 
     def increment_access_count(self, doc_id: str) -> None:
         doc = self.get_document(doc_id)
@@ -422,77 +435,161 @@ class DatabaseManager:
             return
         new_count = doc.get("access_count", 0) + 1
         if self.mode == "supabase" and self.client:
-            self.client.table("documents").update({"access_count": new_count}).eq("id", doc_id).execute()
-        for d in self._store["documents"]:
-            if d["id"] == doc_id:
-                d["access_count"] = new_count
-                break
-        self._save_local()
+            self.client.table("user_texts").update({"access_count": new_count}).eq("id", doc_id).execute()
+        else:
+            for r in self._store["user_texts"]:
+                if r["id"] == doc_id:
+                    r["access_count"] = new_count
+                    break
+            self._save_local()
 
     def log_edit_history(self, doc_id: str, user_id: Optional[str], action_type: str, payload: dict[str, Any]) -> None:
-        row = {
-            "id": str(uuid.uuid4()),
-            "document_id": doc_id,
-            "user_id": user_id,
-            "action_type": action_type,
-            "payload": payload,
-            "created_at": _now_iso(),
-        }
-        if self.mode == "supabase" and self.client:
-            self.client.table("edit_history").insert(row).execute()
-        self._store["edit_history"].append(row)
-        if len(self._store["edit_history"]) > 300:
-            self._store["edit_history"] = self._store["edit_history"][-300:]
-        self._save_local()
+        self._edit_history_mem.append({"document_id": doc_id, "user_id": user_id, "action_type": action_type, "payload": payload, "created_at": _now_iso()})
+        if len(self._edit_history_mem) > 200:
+            self._edit_history_mem = self._edit_history_mem[-200:]
 
     def list_document_links(self) -> list[dict[str, Any]]:
-        if self.mode == "supabase" and self.client:
-            res = self.client.table("document_links").select("*").execute()
-            if res.data is not None:
-                return res.data
-        return list(self._store["document_links"])
-
-    def sync_document_links(self, source_doc_id: str, full_text: str) -> None:
-        docs = self.list_documents()
-        title_map = {d["title"].strip().lower(): d["id"] for d in docs}
-        now = _now_iso()
-        new_links: list[dict[str, Any]] = []
-        seen: set[str] = set()
-        for match in re.findall(r"\[\[([^\]]+)\]\]", full_text):
-            target_id = title_map.get(match.strip().lower())
-            if target_id and target_id != source_doc_id and target_id not in seen:
-                seen.add(target_id)
-                new_links.append({
-                    "id": str(uuid.uuid4()),
-                    "source_doc_id": source_doc_id,
-                    "target_doc_id": target_id,
-                    "weight": round(1.0 + (len(match) % 4) * 0.5, 1),
-                    "created_at": now,
-                })
-        if self.mode == "supabase" and self.client:
-            self.client.table("document_links").delete().eq("source_doc_id", source_doc_id).execute()
-            if new_links:
-                self.client.table("document_links").insert(new_links).execute()
-        self._store["document_links"] = [l for l in self._store["document_links"] if l["source_doc_id"] != source_doc_id] + new_links
-        self._save_local()
+        rows = self._store["user_texts"] if self.mode != "supabase" else (
+            self.client.table("user_texts").select("id, title, content").execute().data or []
+        )
+        title_map = {r["title"].strip().lower(): r["id"] for r in rows}
+        links: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for r in rows:
+            for match in re.findall(r"\[\[([^\]]+)\]\]", r.get("content") or ""):
+                target_id = title_map.get(match.strip().lower())
+                if target_id and target_id != r["id"] and (r["id"], target_id) not in seen:
+                    seen.add((r["id"], target_id))
+                    links.append({"source_doc_id": r["id"], "target_doc_id": target_id, "weight": round(1.0 + (len(match) % 4) * 0.5, 1)})
+        return links
 
     def log_benchmark(self, module_name: str, operation: str, input_size: int, elapsed_ms: float, comparisons: int = 0, metadata: Optional[dict[str, Any]] = None) -> None:
-        row = {
-            "id": str(uuid.uuid4()),
-            "module_name": module_name,
-            "operation": operation,
-            "input_size": input_size,
-            "elapsed_ms": elapsed_ms,
-            "comparisons": comparisons,
-            "metadata": metadata or {},
-            "created_at": _now_iso(),
+        self._benchmarks_mem.append({"module_name": module_name, "operation": operation, "input_size": input_size, "elapsed_ms": elapsed_ms, "comparisons": comparisons})
+
+    # --- Uploaded / Snapped Images (`images` Supabase Storage bucket + `images` table) ---
+    STORAGE_BUCKET = "images"
+
+    def save_image(
+        self,
+        name: str,
+        mime_type: str,
+        raw_bytes: bytes,
+        user_id: Optional[str] = None,
+        document_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        image_id = str(uuid.uuid4())
+        clean_name = re.sub(r"[^a-zA-Z0-9._-]", "_", name.strip() or "snap.png")
+        now = _now_iso()
+        meta = {
+            "id": image_id,
+            "user_id": user_id,
+            "text_id": document_id,
+            "name": clean_name,
+            "mime_type": mime_type,
+            "size_bytes": len(raw_bytes),
+            "created_at": now,
         }
         if self.mode == "supabase" and self.client:
+            owner_prefix = user_id or "shared"
+            storage_path = f"{owner_prefix}/{image_id}_{clean_name}"
+            stored_ref = None
+            public_url = f"/api/images/{image_id}"
             try:
-                self.client.table("benchmark_runs").insert(row).execute()
+                self.client.storage.from_(self.STORAGE_BUCKET).upload(
+                    path=storage_path,
+                    file=raw_bytes,
+                    file_options={"content-type": mime_type, "upsert": "true"},
+                )
+                stored_ref = f"storage:{storage_path}"
+                pub = self.client.storage.from_(self.STORAGE_BUCKET).get_public_url(storage_path)
+                if isinstance(pub, str) and pub.startswith("http"):
+                    public_url = pub
             except Exception:
-                pass
-        self._store["benchmark_runs"].append(row)
-        if len(self._store["benchmark_runs"]) > 100:
-            self._store["benchmark_runs"] = self._store["benchmark_runs"][-100:]
+                # Fallback to storing base64 in the images table if bucket policy isn't created yet
+                stored_ref = base64.b64encode(raw_bytes).decode("ascii")
+
+            self.client.table("images").insert({
+                **meta,
+                "data_base64": stored_ref,
+            }).execute()
+            return {**meta, "url": public_url}
+
+        (IMAGES_DIR / image_id).write_bytes(raw_bytes)
+        self._store.setdefault("images", []).append(meta)
         self._save_local()
+        return {**meta, "url": f"/api/images/{image_id}"}
+
+    def list_images(self, user_id: Optional[str] = None) -> list[dict[str, Any]]:
+        if self.mode == "supabase" and self.client:
+            query = self.client.table("images").select("id, user_id, text_id, name, mime_type, size_bytes, data_base64, created_at")
+            if user_id:
+                query = query.eq("user_id", user_id)
+            res = query.order("created_at", desc=True).execute()
+            out: list[dict[str, Any]] = []
+            for r in res.data or []:
+                payload = r.get("data_base64") or ""
+                url = f"/api/images/{r['id']}"
+                if payload.startswith("storage:"):
+                    try:
+                        pub = self.client.storage.from_(self.STORAGE_BUCKET).get_public_url(payload[len("storage:"):])
+                        if isinstance(pub, str) and pub.startswith("http"):
+                            url = pub
+                    except Exception:
+                        pass
+                out.append({
+                    "id": r["id"],
+                    "user_id": r.get("user_id"),
+                    "text_id": r.get("text_id"),
+                    "name": r["name"],
+                    "mime_type": r["mime_type"],
+                    "size_bytes": r["size_bytes"],
+                    "created_at": r.get("created_at"),
+                    "url": url,
+                })
+            return out
+        rows = self._store.get("images", [])
+        if user_id:
+            rows = [r for r in rows if r.get("user_id") == user_id]
+        return [{**r, "url": f"/api/images/{r['id']}"} for r in reversed(rows)]
+
+    def get_image(self, image_id: str) -> Optional[tuple[dict[str, Any], bytes]]:
+        if self.mode == "supabase" and self.client:
+            res = self.client.table("images").select("*").eq("id", image_id).limit(1).execute()
+            if res.data:
+                row = res.data[0]
+                payload = row.get("data_base64") or ""
+                if payload.startswith("storage:"):
+                    storage_path = payload[len("storage:"):]
+                    raw_bytes = self.client.storage.from_(self.STORAGE_BUCKET).download(storage_path)
+                    return row, raw_bytes
+                return row, base64.b64decode(payload)
+            return None
+        file_path = IMAGES_DIR / image_id
+        for img in self._store.get("images", []):
+            if img["id"] == image_id and file_path.exists():
+                return img, file_path.read_bytes()
+        return None
+
+    def delete_image(self, image_id: str) -> bool:
+        if self.mode == "supabase" and self.client:
+            existing = self.client.table("images").select("id, data_base64").eq("id", image_id).limit(1).execute()
+            if existing.data:
+                payload = existing.data[0].get("data_base64") or ""
+                if payload.startswith("storage:"):
+                    try:
+                        self.client.storage.from_(self.STORAGE_BUCKET).remove([payload[len("storage:"):]])
+                    except Exception:
+                        pass
+            res = self.client.table("images").delete().eq("id", image_id).execute()
+            return bool(res.data)
+        existed = False
+        file_path = IMAGES_DIR / image_id
+        if file_path.exists():
+            file_path.unlink()
+            existed = True
+        before = len(self._store.get("images", []))
+        self._store["images"] = [img for img in self._store.get("images", []) if img["id"] != image_id]
+        if len(self._store["images"]) < before:
+            existed = True
+            self._save_local()
+        return existed

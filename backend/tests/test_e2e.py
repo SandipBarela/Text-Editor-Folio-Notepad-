@@ -192,6 +192,44 @@ def run_all_checks() -> None:
         graph = client.get("/api/dsa/graph", headers=headers)
         assert graph.status_code == 200 and len(graph.json()["graph"]["nodes"]) >= 2
 
+        # 6. Image Upload, Fetch, Validation & Delete (OCR & Screen Snap)
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+        bad_mime = client.post(
+            "/api/images",
+            headers=headers,
+            files={"file": ("note.txt", b"hello", "text/plain")},
+        )
+        assert bad_mime.status_code == 400
+
+        too_big = client.post(
+            "/api/images",
+            headers=headers,
+            files={"file": ("huge.png", b"\x89PNG\r\n\x1a\n" + b"0" * (5 * 1024 * 1024 + 10), "image/png")},
+        )
+        assert too_big.status_code == 413
+
+        up_img = client.post(
+            "/api/images",
+            headers=headers,
+            data={"document_id": doc_id},
+            files={"file": ("snap.png", png_bytes, "image/png")},
+        )
+        assert up_img.status_code == 200, up_img.text
+        img_id = up_img.json()["id"]
+        assert up_img.json()["url"] == f"/api/images/{img_id}"
+
+        get_img = client.get(f"/api/images/{img_id}")
+        assert get_img.status_code == 200 and get_img.content == png_bytes
+
+        list_imgs = client.get("/api/images", headers=headers)
+        assert list_imgs.status_code == 200 and any(i["id"] == img_id for i in list_imgs.json()["images"])
+
+        del_img = client.delete(f"/api/images/{img_id}", headers=headers)
+        assert del_img.status_code == 200 and del_img.json()["deleted"] is True
+
+        gone_img = client.get(f"/api/images/{img_id}")
+        assert gone_img.status_code == 404
+
         print("ALL E2E CHECKS PASSED SUCCESSFULLY!")
     finally:
         if backup_path.exists():
